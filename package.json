@@ -27,15 +27,15 @@
   },
   "devDependencies": {
     "@effect/tsgo": "0.67.5",
-    "lefthook": "2.2.1",
-    "oxfmt": "0.78.0",
+    "lefthook": "2.2.4",
+    "oxfmt": "0.80.0",
     "oxlint": "1.92.0",
     "oxlint-tsgolint": "7.0.2006",
-    "turbo": "2.11.10",
+    "turbo": "2.11.13",
     "typescript": "7.0.2"
   },
   "engines": {
     "node": ">=24"
   },
-  "packageManager": "pnpm@12.17.0+sha512.b8d223ebec04b580a89ed206daa71d1bccb6a1ee1d52efa95cc3b0db75271561df8f0d8e2c43add39c5ec08018af7a8a95108e7090f95a29f88727b7a40fd53d"
+  "packageManager": "pnpm@12.24.0+sha512.5f90f50a48aa40f01dc43bd3acb528922fd899d3b909015fdb23af73bb31c578f29ceb29be9a4d6f0146adb34206aac332796043cc5024b815ef76288cbac767"
 }
