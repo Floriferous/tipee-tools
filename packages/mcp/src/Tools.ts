@@ -1,26 +1,17 @@
 // The MCP tools: one per operation in tipee's API document, built from the
-// core's operation catalogue, a `*_many` tool for the few operations agents
+// core's operation catalogue (OperationTool.ts), a `*_many` tool for the few operations agents
 // edit in bulk (Batch.ts), plus `check_setup` and `update_plugin`. Names,
 // descriptions, parameter and result schemas all come from the document; the
 // annotations say what a tool does to tipee's data, so clients can decide what
 // to auto-approve. Every tool is strict: an unknown key is refused, not dropped.
 
-import { TipeeError, operation as operationNamed, operations } from '@tipee-tools/core';
-import type { Operation } from '@tipee-tools/core';
-import { Array as Arr, Schema, String as Str, pipe } from 'effect';
+import { TipeeError } from '@tipee-tools/core';
+import { Array as Arr, Schema } from 'effect';
 import { Tool, Toolkit } from 'effect/ai';
 
-import {
-  BATCHED,
-  BatchReport,
-  MAX_ITEMS,
-  RESULTS_DESCRIPTION,
-  START_DEADLINE_SECONDS,
-} from './Batch.ts';
+import { batchTools } from './Batch.ts';
+import { operationTools } from './OperationTool.ts';
 import { Installed, UpdateFailed } from './Updates.ts';
-
-/** What a tool returns when tipee answers with no content (201/204). */
-export const Done = Schema.Struct({ done: Schema.Literal(true) });
 
 const LocalDate = Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/u));
 
@@ -112,88 +103,9 @@ export const InstallUpdate = Tool.make('update_plugin', {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, true);
 
-// Claude Desktop never loads the plugin's skill: what a write must do first
-// has to travel with the tool itself.
-const CONFIRM =
-  'Changes tipee: first tell the user exactly what will change and for whom, and wait for ' +
-  'their yes, unless they asked for this precise change.';
-
-const describe = (operation: Operation): string => {
-  if (operation.readOnly) {
-    return operation.description;
-  }
-  // Some tipee descriptions lack a final period; CONFIRM must not run into them.
-  const text = Str.trimEnd(operation.description);
-  const base = /[.!?]$/u.test(text) ? text : `${text}.`;
-  const final = /\.delete/u.test(operation.path) ? ' It cannot be undone.' : '';
-  return `${base} ${CONFIRM}${final}`;
-};
-
-const words = (part: string): string => Str.replaceAll('-', ' ')(part);
-
-// `/api/schedule/day-tasks.submit-for-contributor` → "Day tasks: submit for contributor".
-const titleOf = (path: string): string => {
-  const [resource, verb = ''] = pipe(path, Str.replace(/^\/api\/[^/]+\//u, ''), Str.split('.'));
-  return `${Str.capitalize(words(resource))}: ${words(verb)}`;
-};
-
-const toolFor = (operation: Operation) =>
-  Tool.dynamic(operation.name, {
-    description: describe(operation),
-    failure: TipeeError,
-    parameters: operation.parameters,
-    success: operation.success ?? Done,
-  })
-    .annotate(Tool.Title, titleOf(operation.path))
-    .annotate(Tool.Strict, true)
-    .annotate(Tool.Readonly, operation.readOnly)
-    .annotate(Tool.Destructive, operation.destructive)
-    .annotate(Tool.Idempotent, operation.readOnly);
-
-// The name of an operation's batch tool: `schedules_update_many`.
-export const batchName = (operation: Operation): string => `${operation.name}_many`;
-
-// The batch tool says what the single one does, then how a batch behaves.
-const describeBatch = (operation: Operation): string =>
-  `Applies ${operation.name} to each item in order, one after another, up to ${MAX_ITEMS} in ` +
-  `one call: for changes that differ per item (use ${operation.name} for a single change). ` +
-  'Changes tipee: first tell the user every change and for whom, and wait for one yes, ' +
-  'unless they asked for these precise changes. It stops at the first failure: the items ' +
-  'before it were applied, the failed one was not or may have been (its outcome says which; ' +
-  'read it back when unknown), and the rest were not sent; nothing is rolled back. It also ' +
-  `stops after ${START_DEADLINE_SECONDS} s and says which items to send again. Indices are ` +
-  `0-based. Each item is one ${operation.name} call: ${operation.description}`;
-
-const batchToolFor = (operation: Operation) =>
-  Tool.dynamic(batchName(operation), {
-    description: describeBatch(operation),
-    failure: TipeeError,
-    parameters: Schema.Struct({
-      items: Schema.Array(operation.parameters).check(
-        Schema.isMinLength(1),
-        Schema.isMaxLength(MAX_ITEMS),
-      ),
-    }),
-    success:
-      operation.success === undefined
-        ? BatchReport
-        : Schema.Struct({
-            ...BatchReport.fields,
-            results: Schema.Array(operation.success).annotate({ description: RESULTS_DESCRIPTION }),
-          }),
-  })
-    .annotate(Tool.Title, `${titleOf(operation.path)} many`)
-    .annotate(Tool.Strict, true)
-    .annotate(Tool.Readonly, false)
-    .annotate(Tool.Destructive, operation.destructive)
-    .annotate(Tool.Idempotent, false);
-
-/** The operations that have a batch tool. */
-export const batched: ReadonlyArray<Operation> = Arr.map(BATCHED, (name) => operationNamed(name));
-
 export const TipeeToolkit = Toolkit.make(
   Check,
   InstallUpdate,
-  ...Arr.map(operations, (operation) => toolFor(operation)),
-  ...Arr.map(batched, (operation) => batchToolFor(operation)),
+  ...operationTools,
+  ...Arr.map(batchTools, ({ tool }) => tool),
 );

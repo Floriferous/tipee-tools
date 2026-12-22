@@ -96,25 +96,34 @@ the vendored document's version), `Accept: application/json`.
   Retry-After up to 10 s (`resendable` in `TipeeClient.ts`). A write whose
   answer was lost (a timeout, a broken connection, a gateway's 502 or 504)
   may have been applied: it is never sent twice and its error says to read
-  it back. Each attempt times out after 20 s and a whole call after 50 s
+  it back. `outcomeOf` in `Reasons.ts` alone decides whether a failed call
+  may have changed something (`TipeeError.outcome`); a new reason must be
+  classified there. Each attempt times out after 20 s and a whole call after 50 s
   (MCP clients give up near 60 s); an attempt that timed out is not sent
   again.
 - Bulk writes: Claude used to make one call per day for a month of shifts.
   `when` takes a date interval or an RRULE, and the deletes take many ids;
   the descriptions, the instructions and the plugin skill say so. For edits
-  that differ per item, `BATCHED` operations (`packages/mcp/src/Batch.ts`)
+  that differ per item, `BATCHED` operations (`packages/mcp/src/Batch.ts`,
+  which holds a batch tool whole: definition, run and counts recorded)
   get a `<name>_many` tool: up to 50 items, sent one after another through
   `invoke`, stopped at the first failure (tipee's per-request atomicity
   makes the report exact) or after 30 s, each item recorded as a call of
   its operation `via` the batch. Add an operation there only when
   telemetry shows bulk use.
 - `*.tipee.net` has a wildcard DNS record: a mistyped instance never fails
-  with ENOTFOUND but answers HTTP 410 `{"error":"instance_not_found"}`.
+  with ENOTFOUND but answers HTTP 410 `{"error":"instance_not_found"}`; a
+  failed lookup is the user's network.
 - tipee sometimes answers a change with a success status its document does
   not declare (200 where it says 204). For an operation documented without
-  a body, `invoke` takes any 2xx as applied (`AcceptedOffSpec`, recorded as
-  `off_spec_status`), rather than reporting an applied write as failed; an
+  a body, `invoke` takes any 2xx as applied (`undeclaredStatus` of its
+  `Answer`, recorded as `off_spec_status`), rather than reporting an applied write as failed; an
   operation with a body still needs the shape it declares.
+- `timechecks.propose` and `.validate` answer 201 with an id for a new
+  timecheck and 204 without a body for an existing one: a tool says
+  `{done: true}` wherever there is no body, in a batch's `results` too.
+- What a failure may reveal to the telemetry is decided in
+  `packages/mcp/src/Failure.ts`, for events and error reports alike.
 - Error messages quote tipee's whole answer and the HTTP status: never trim
   or paraphrase what tipee said, the agent acts on it.
 - Versions are date-based and supported ≥ 6 months after the next release;
@@ -156,7 +165,8 @@ for (minor when operations were added, patch otherwise), and a
 names are the public surface. The routine: refresh PR → review the summary
 and the generated diff (fix or drop patches in `generate.ts`, add a fixture
 for a new shape) → merge, which ships nothing until the next release.
-`pnpm spec:refresh --bump` also moves the version, for a release PR.
+`pnpm spec:refresh --bump` also moves the version to the release the change
+calls for, a major included, for a release PR; `scripts/change.ts` decides.
 `Operations.ts` reads the generated HttpApi with `HttpApi.reflect` and
 derives tool names from paths; the MCP package turns each entry into a
 strict, titled `Tool.dynamic`. Failure messages end with their next step

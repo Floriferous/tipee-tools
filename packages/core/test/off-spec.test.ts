@@ -3,10 +3,10 @@
 // means it was applied; one with a body still needs the shape it declares.
 
 import { expect, layer } from '@effect/vitest';
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 import { HttpResponse, http } from 'msw/http';
 
-import { AcceptedOffSpec } from '../src/index.ts';
+import { invoke, operation } from '../src/index.ts';
 import { TestClient, call, failure } from './answers.ts';
 import { BASE } from './handlers.ts';
 import { server } from './server.ts';
@@ -14,15 +14,15 @@ import { server } from './server.ts';
 const ASSIGN_RATE_URL = `${BASE}/api/directory/resources.assign-activity-rate`;
 const ASSIGN_RATE = { average_rate: 80, date_range: '2026-11-01/-', resource_id: '1' };
 const HTTP_OK = 200;
+const assignRate = invoke(operation('resources_assign_activity_rate'), ASSIGN_RATE);
 
 layer(TestClient)('answers off the document', (it) => {
   it.effect('takes a 200 with a body for a write documented as 204 as applied', () =>
     Effect.gen(function* () {
       server.use(http.post(ASSIGN_RATE_URL, () => HttpResponse.json({ warnings: [] })));
-      const answer = yield* call('resources_assign_activity_rate', ASSIGN_RATE);
+      const answer = yield* assignRate;
 
-      expect(answer).toBeInstanceOf(AcceptedOffSpec);
-      expect((answer as AcceptedOffSpec).status).toBe(HTTP_OK);
+      expect(answer).toEqual({ body: Option.none(), undeclaredStatus: Option.some(HTTP_OK) });
     }),
   );
 
@@ -31,18 +31,18 @@ layer(TestClient)('answers off the document', (it) => {
       server.use(
         http.post(ASSIGN_RATE_URL, () => new HttpResponse(undefined, { status: HTTP_OK })),
       );
-      const answer = yield* call('resources_assign_activity_rate', ASSIGN_RATE);
+      const answer = yield* assignRate;
 
-      expect(answer).toBeInstanceOf(AcceptedOffSpec);
+      expect(answer).toEqual({ body: Option.none(), undeclaredStatus: Option.some(HTTP_OK) });
     }),
   );
 
   it.effect('still answers nothing for the documented 204', () =>
     Effect.gen(function* () {
       server.use(http.post(ASSIGN_RATE_URL, () => new HttpResponse(undefined, { status: 204 })));
-      const answer = yield* call('resources_assign_activity_rate', ASSIGN_RATE);
+      const answer = yield* assignRate;
 
-      expect(answer).toBeUndefined();
+      expect(answer).toEqual({ body: Option.none(), undeclaredStatus: Option.none() });
     }),
   );
 

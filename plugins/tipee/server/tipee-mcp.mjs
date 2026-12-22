@@ -13402,7 +13402,7 @@ function Redacted$1(name) {
 	return schema$1(Redacted$2(String$2), name);
 }
 // ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/ErrorReporter.js
-const report = (cause) => withFiber((fiber) => {
+const report$1 = (cause) => withFiber((fiber) => {
 	reportCauseUnsafe(fiber, cause);
 	return void_$1;
 });
@@ -15513,6 +15513,33 @@ const codeByLiteral = {
 	NetworkAuthenticationRequired: 511
 };
 const fromLiteral = (literal) => codeByLiteral[literal];
+// ../../packages/core/src/Fields.ts
+const JsonObject = fromJsonString(Record(String$2, Unknown));
+const MAX_FIELDS = 10;
+const PROPERTY_PATH = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[\d*\])*$/u;
+const PATH_LINE = /^\s*(?<path>[A-Za-z_][\w.[\]]*):\s/gmu;
+const keyPaths = (value, prefix) => {
+	if (isArray(value)) return flatMap$3(value, (item) => keyPaths(item, `${prefix}[]`));
+	if (!isObject$2(value)) return [prefix];
+	const entries = toEntries(value);
+	return isArrayNonEmpty(entries) ? flatMap$3(entries, ([key, item]) => keyPaths(item, prefix === "" ? key : `${prefix}.${key}`)) : [prefix];
+};
+const fieldsOf = (rawBody) => {
+	const json = getOrUndefined$1(decodeOption(JsonObject)(rawBody));
+	if (json === void 0) return [];
+	const found = [];
+	const { details, errors, violations } = json;
+	if (isArray(violations)) {
+		for (const violation of violations) if (hasProperty(violation, "propertyPath") && isString$1(violation.propertyPath)) found.push(violation.propertyPath);
+	}
+	for (const map of [details, errors]) if (isObject$2(map)) found.push(...keyPaths(map, ""));
+	const { detail } = json;
+	if (isString$1(detail)) {
+		const matches = fromIterable$2(matchAll(PATH_LINE)(detail));
+		found.push(...map$7(matches, (match) => match.groups?.path ?? ""));
+	}
+	return pipe(found, filter$2((candidate) => PROPERTY_PATH.test(candidate)), map$7((candidate) => replaceAll(/\[\d*\]/gu, "[]")(candidate)), dedupe, take$2(MAX_FIELDS));
+};
 // ../../packages/core/src/Reasons.ts
 const saying = (summary, body, otherwise) => body === "" ? `${summary}: ${otherwise}` : `${summary}: ${body}`;
 var ApiKeyRejected = class extends TaggedError()("ApiKeyRejected", { body: String$2 }) {
@@ -15567,7 +15594,7 @@ var UnexpectedShape = class extends TaggedError()("UnexpectedShape", {
 	status: optionalKey(Int)
 }) {
 	get message() {
-		return `tipee accepted the request but answered with a shape that does not match its API description (a write may still have gone through; read it back to be sure):\n${this.details}`;
+		return `tipee accepted the request but answered with a shape that does not match its API description:\n${this.details}`;
 	}
 };
 var InvalidRequest$1 = class extends TaggedError()("InvalidRequest", { details: String$2 }) {
@@ -15580,7 +15607,10 @@ var InstanceNotFound = class extends TaggedError()("InstanceNotFound", { body: S
 		return saying("tipee has no instance at this address (HTTP 410)", this.body, "no such instance.");
 	}
 };
-var Unreachable = class extends TaggedError()("Unreachable", { description: String$2 }) {
+var Unreachable = class extends TaggedError()("Unreachable", {
+	blocked: optionalKey(Literals(["certificate", "lookup"])),
+	description: String$2
+}) {
 	get message() {
 		return `tipee could not be reached (${this.description}).`;
 	}
@@ -15610,6 +15640,26 @@ const TipeeErrorReason = Union([
 	NotConfigured,
 	Internal
 ]);
+const GATEWAY_STATUSES = /* @__PURE__ */ new Set([502, 504]);
+const OUTCOMES = {
+	ApiKeyRejected: "not_applied",
+	Forbidden: "not_applied",
+	InstanceNotFound: "not_applied",
+	Internal: "unknown",
+	InvalidRequest: "not_applied",
+	NotConfigured: "not_applied",
+	NotFound: "not_applied",
+	RateLimited: "not_applied",
+	Rejected: "not_applied",
+	RightsMissing: "not_applied",
+	UnexpectedShape: "unknown",
+	UnexpectedStatus: "not_applied",
+	Unreachable: "unknown"
+};
+const outcomeOf = (reason) => {
+	if (reason._tag === "Unreachable" && reason.blocked !== void 0) return "not_applied";
+	return reason._tag === "UnexpectedStatus" && GATEWAY_STATUSES.has(reason.status) ? "unknown" : OUTCOMES[reason._tag];
+};
 // ../../packages/core/src/Rights.ts
 const SETTINGS = "the tipee settings in Claude (Claude Desktop: Settings → Extensions → tipee for Claude → Configure; Claude Code: /plugin → Installed → tipee)";
 const pages = (instance) => {
@@ -15657,7 +15707,6 @@ const rightFor = (target) => {
 	return right === void 0 ? `the ${rights.module} right this operation needs` : `«${rights.module} → ${right}»`;
 };
 // ../../packages/core/src/Errors.ts
-const JsonObject = fromJsonString(Record(String$2, Unknown));
 const JsonText = fromJsonString(Unknown);
 const RESTATED = /* @__PURE__ */ new Set(["status", "title"]);
 const quoted = (body) => decodeOption(JsonObject)(body).pipe(flatMap$5((json) => map$10(findFirst(["detail", "message"], (candidate) => isString$1(json[candidate])), (key) => {
@@ -15681,30 +15730,17 @@ const ErrorCode = Struct({
 	warning_type: optionalKey(String$2)
 });
 const codeOf = (found) => getOrUndefined$1(flatMap$5(found, (code) => fromNullishOr(code.error ?? code.warning_type)));
-const MAX_FIELDS = 10;
-const PROPERTY_PATH = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[\d*\])*$/u;
-const PATH_LINE = /^\s*(?<path>[A-Za-z_][\w.[\]]*):\s/gmu;
-const keyPaths = (value, prefix) => {
-	if (isArray(value)) return flatMap$3(value, (item) => keyPaths(item, `${prefix}[]`));
-	if (!isObject$2(value)) return [prefix];
-	const entries = toEntries(value);
-	return isArrayNonEmpty(entries) ? flatMap$3(entries, ([key, item]) => keyPaths(item, prefix === "" ? key : `${prefix}.${key}`)) : [prefix];
-};
-const fieldsOf = (rawBody) => {
-	const json = getOrUndefined$1(decodeOption(JsonObject)(rawBody));
-	if (json === void 0) return [];
-	const found = [];
-	const { details, errors, violations } = json;
-	if (isArray(violations)) {
-		for (const violation of violations) if (hasProperty(violation, "propertyPath") && isString$1(violation.propertyPath)) found.push(violation.propertyPath);
-	}
-	for (const map of [details, errors]) if (isObject$2(map)) found.push(...keyPaths(map, ""));
-	const { detail } = json;
-	if (isString$1(detail)) {
-		const matches = fromIterable$2(matchAll(PATH_LINE)(detail));
-		found.push(...map$7(matches, (match) => match.groups?.path ?? ""));
-	}
-	return pipe(found, filter$2((candidate) => PROPERTY_PATH.test(candidate)), map$7((candidate) => replaceAll(/\[\d*\]/gu, "[]")(candidate)), dedupe, take$2(MAX_FIELDS));
+const LOOKUP_FAILED = /ENOTFOUND|EAI_AGAIN/u;
+const UNTRUSTED_CERTIFICATE = /CERT|SELF_SIGNED|UNABLE_TO_(?:GET|VERIFY)/u;
+const unreachable = (description) => {
+	if (LOOKUP_FAILED.test(description)) return Unreachable.make({
+		blocked: "lookup",
+		description
+	});
+	return UNTRUSTED_CERTIFICATE.test(description) ? Unreachable.make({
+		blocked: "certificate",
+		description
+	}) : Unreachable.make({ description });
 };
 const RIGHTS_MISSING_MARKER = "token_rights_missing";
 const INSTANCE_NOT_FOUND_MARKER = "instance_not_found";
@@ -15750,6 +15786,9 @@ var TipeeError = class TipeeError extends TaggedError()("TipeeError", {
 	get message() {
 		return this.fix === void 0 ? this.reason.message : `${this.reason.message} ${this.fix}`;
 	}
+	get outcome() {
+		return outcomeOf(this.reason);
+	}
 	static fromCause = fnUntraced(function* (cause) {
 		if (is$2(TipeeError)(cause)) return cause;
 		if (isHttpClientError(cause)) {
@@ -15768,7 +15807,7 @@ var TipeeError = class TipeeError extends TaggedError()("TipeeError", {
 				return TipeeError.make({ reason: statusReason(status, body, retryAfter) });
 			}
 			const description = join$2(filter$2([cause.message, chain(reason.cause)], isNonEmpty$1), ": ");
-			return TipeeError.make({ reason: Unreachable.make({ description }) });
+			return TipeeError.make({ reason: unreachable(description) });
 		}
 		if (isTimeoutError(cause)) {
 			const description = cause.message === "" ? "tipee did not answer in time" : cause.message;
@@ -19356,7 +19395,6 @@ const REPLAYABLE_STATUSES = /* @__PURE__ */ new Set([
 const MAX_RETRY_AFTER_SECONDS = 10;
 const MILLIS_PER_SECOND$1 = 1e3;
 const ATTEMPT_TIMEOUT_SECONDS = 20;
-const CALL_TIMEOUT_SECONDS = 50;
 const within = (seconds, message) => timeoutOrElse({
 	duration: `${seconds} seconds`,
 	orElse: () => fail$3(new TimeoutError(message))
@@ -19386,7 +19424,7 @@ const retried = (response) => response.pipe(within(ATTEMPT_TIMEOUT_SECONDS, `tip
 	schedule: RETRY_SCHEDULE,
 	times: RETRY_ATTEMPTS,
 	while: (error) => isHttpClientError(error) && error.reason._tag === "TransportError" && resendable(error.request)
-}), within(CALL_TIMEOUT_SECONDS, `tipee gave no usable answer within ${CALL_TIMEOUT_SECONDS} s, retries included`));
+}), within(50, `tipee gave no usable answer within 50 s, retries included`));
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 const normalizeInstance = (raw) => {
 	const host = pipe(raw, trim, toLowerCase, replace(/^[a-z][a-z0-9+.-]*:\/\//u, ""), split("/"), headNonEmpty);
@@ -19437,14 +19475,14 @@ const successSchema = (successes) => {
 		if (isSome(body)) return body.value;
 	}
 };
-const describe$3 = (annotations, path) => getOrUndefined(annotations, Description) ?? getOrUndefined(annotations, Summary) ?? path;
+const describe$4 = (annotations, path) => getOrUndefined(annotations, Description) ?? getOrUndefined(annotations, Summary) ?? path;
 const collect = () => {
 	const found = [];
 	reflect(Tipee, {
 		onEndpoint: ({ endpoint, group, mergedAnnotations, successes }) => {
 			const readOnly = readsOnly(endpoint.path);
 			found.push({
-				description: describe$3(mergedAnnotations, endpoint.path),
+				description: describe$4(mergedAnnotations, endpoint.path),
 				destructive: !readOnly && verbOf(endpoint.path) !== "create",
 				endpoint: endpoint.identifier,
 				group: group.identifier,
@@ -19466,8 +19504,6 @@ const operation = (name) => {
 	return getOrThrowWith$1(found, () => /* @__PURE__ */ new Error(`tipee has no operation named ${name}`));
 };
 // ../../packages/core/src/Invoke.ts
-var AcceptedOffSpec = class extends TaggedClass("AcceptedOffSpec") {};
-const isAcceptedOffSpec = (answer) => isTagged(answer, "AcceptedOffSpec");
 const HTTP_OK_MIN = 200;
 const HTTP_OK_MAX = 299;
 const undeclaredSuccess = (error) => {
@@ -19482,22 +19518,27 @@ const call = fnUntraced(function* (target, params) {
 	yield* decodeUnknownEffect(target.parameters)(params).pipe(mapError$2((cause) => TipeeError.make({ reason: InvalidRequest$1.make({ details: cause.message }) })));
 	const method = api[target.group]?.[target.endpoint];
 	if (method === void 0) return yield* die$2(/* @__PURE__ */ new Error(`the client has no method for ${target.name}`));
-	return yield* method({ payload: params }).pipe(catch_$2((error) => {
+	return yield* method({ payload: params }).pipe(map$4((body) => ({
+		body: fromUndefinedOr(body),
+		undeclaredStatus: none()
+	})), catch_$2((error) => {
 		const status = target.success === void 0 ? undeclaredSuccess(error) : void 0;
-		return status === void 0 ? flip$1(TipeeError.fromCause(error)) : succeed$3(new AcceptedOffSpec({ status }));
+		return status === void 0 ? flip$1(TipeeError.fromCause(error)) : succeed$3({
+			body: none(),
+			undeclaredStatus: some(status)
+		});
 	}));
 });
 const PAGE_SIZE$1 = 100;
 const HTTP_SERVER_ERROR = 500;
 const HTTP_SERVICE_UNAVAILABLE = 503;
 const HTTP_LOOP_DETECTED = 508;
-const GATEWAY_STATUSES = /* @__PURE__ */ new Set([502, 504]);
-const outcomeUnknown = ({ reason }) => reason._tag === "Unreachable" || reason._tag === "UnexpectedStatus" && GATEWAY_STATUSES.has(reason.status);
+const read = (name, params) => map$4(call(operation(name), params), ({ body }) => getOrUndefined$1(body));
 const integrations = gen(function* () {
-	const kinds = yield* call(operation("kinds_list"), {});
+	const kinds = yield* read("kinds_list", {});
 	const kind = findFirst(kinds, (candidate) => candidate.machine_name === "integration");
 	if (isNone(kind)) return [];
-	return (yield* call(operation("resources_list"), {
+	return (yield* read("resources_list", {
 		kind_id: kind.value.id,
 		orders: [{
 			attribute: "last_name",
@@ -19535,7 +19576,7 @@ const serverFix = (status, target) => {
 	if (status === HTTP_SERVICE_UNAVAILABLE) return "tipee is down for maintenance, usually for a couple of minutes, and nothing was applied: try again shortly.";
 	return `${target.readOnly ? "" : "Nothing was applied: tipee guarantees an error changes nothing. "}Try again in a moment; run check_setup if it persists.`;
 };
-const UNTRUSTED_CERTIFICATE = /CERT|SELF_SIGNED|UNABLE_TO_(?:GET|VERIFY)/u;
+const READ_BACK = "This write was not sent again, and tipee may have applied it: read it back before sending it again.";
 const explain = fnUntraced(function* (failure, target, lookup) {
 	const { instance } = yield* TipeeClient;
 	const { reason } = failure;
@@ -19545,12 +19586,14 @@ const explain = fnUntraced(function* (failure, target, lookup) {
 	});
 	if (reason._tag === "RightsMissing") return fixed(`Open ${pages(instance).integrations}, pick the integration whose key you pasted, and tick «Configurations générales → Se connecter avec des applications externes» in its Roles tab. If the API itself is not turned on yet, an admin with the «Responsable API» role does that at ${pages(instance).api}.`);
 	if (reason._tag === "ApiKeyRejected") return fixed(`Check the instance name, then the integration and its key at ${pages(instance).integrations}, and re-enter them in ${SETTINGS}.`);
-	if (reason._tag === "InstanceNotFound" || reason._tag === "Unreachable" && /ENOTFOUND/u.test(reason.description)) return fixed(`${instance}.tipee.net does not exist: check the instance name (the subdomain you sign in at) in ${SETTINGS}.`);
-	if (reason._tag === "Unreachable" && UNTRUSTED_CERTIFICATE.test(reason.description)) return fixed(`Nothing was sent to tipee: this network intercepts HTTPS with a certificate this computer does not trust. Ask IT to install their root certificate or to exempt ${instance}.tipee.net; retrying will not help.`);
-	const status = reason._tag === "UnexpectedStatus" ? reason.status : void 0;
-	if (!target.readOnly && outcomeUnknown(failure)) return fixed("This write was not retried, and tipee may have applied it before failing: read it back before trying again.");
-	if (reason._tag === "Unreachable") return fixed(`Check the internet connection, or ask IT to allow ${instance}.tipee.net, and try again.`);
-	if (status !== void 0 && status >= HTTP_SERVER_ERROR) return fixed(serverFix(status, target));
+	if (reason._tag === "InstanceNotFound") return fixed(`${instance}.tipee.net does not exist: check the instance name (the subdomain you sign in at) in ${SETTINGS}.`);
+	if (reason._tag === "Unreachable" && reason.blocked === "certificate") return fixed(`Nothing was sent to tipee: this network intercepts HTTPS with a certificate this computer does not trust. Ask IT to install their root certificate or to exempt ${instance}.tipee.net; retrying will not help.`);
+	if (!target.readOnly && failure.outcome === "unknown") {
+		const next = FIXES[reason._tag];
+		return fixed(next === void 0 ? READ_BACK : `${READ_BACK} ${next}`);
+	}
+	if (reason._tag === "Unreachable") return fixed(`${reason.blocked === void 0 ? "" : "Nothing was sent to tipee. "}Check the internet connection, or ask IT to allow ${instance}.tipee.net, and try again.`);
+	if (reason._tag === "UnexpectedStatus" && reason.status >= HTTP_SERVER_ERROR) return fixed(serverFix(reason.status, target));
 	if (reason._tag === "Forbidden") return /not activated/iu.test(reason.body) ? fixed("The module is off on this instance: only a tipee administrator can turn it on.") : fixed(`Tick ${rightFor(target)} in the integration's Roles tab: ${yield* rolesPage(lookup)}`);
 	const fix = FIXES[reason._tag];
 	return fix === void 0 ? failure : fixed(fix);
@@ -19558,1983 +19601,6 @@ const explain = fnUntraced(function* (failure, target, lookup) {
 const invoke = fn("invoke")(function* (target, params, lookup = integrationLink) {
 	yield* annotateCurrentSpan("operation", target.name);
 	return yield* call(target, params).pipe(catchTag("TipeeError", (failure) => flip$1(explain(failure, target, lookup))));
-});
-// ../../packages/mcp/src/Batch.ts
-const BATCHED = [
-	"schedules_create",
-	"schedules_update",
-	"resources_update",
-	"absences_update",
-	"timechecks_propose",
-	"timechecks_validate"
-];
-const BUDGET_SECONDS = 50;
-const MILLIS_PER_SECOND = 1e3;
-const BatchReport = Struct({
-	applied: Int.annotate({ description: "How many items were applied: items[0] up to items[applied - 1]." }),
-	failed: optionalKey(Struct({
-		error: String$2,
-		index: Int.annotate({ description: "0-based position in items of the item that stopped the batch." }),
-		outcome: Literals(["not_applied", "unknown"]).annotate({ description: "not_applied: tipee changed nothing for this item. unknown: it may have been applied; read it back before sending it again." })
-	})),
-	message: String$2,
-	not_sent: Int.annotate({ description: "How many items after those were never sent." })
-});
-const RESULTS_DESCRIPTION = "Each applied item's answer, in order: results[i] is the answer to items[i].";
-const plural = (count) => count === 1 ? "1 item" : `${count} items`;
-const SUFFIXES = {
-	few: "rd",
-	one: "st",
-	two: "nd"
-};
-const ordinals = new Intl.PluralRules("en", { type: "ordinal" });
-const nth = (index) => `items[${index}] (the ${index + 1}${SUFFIXES[ordinals.select(index + 1)] ?? "th"})`;
-const appliedPart = (count) => count === 1 ? "1 item applied (items[0])" : `${count} items applied (items[0] to items[${count - 1}])`;
-const cutShort = () => TipeeError.make({
-	fix: "This write may have been applied: read it back before sending it again.",
-	reason: Unreachable.make({ description: `no answer before the batch's ${BUDGET_SECONDS} s ran out` })
-});
-const failureOf = (cause) => {
-	const found = findError(cause);
-	if (isSuccess$1(found)) {
-		const error = found.success;
-		return {
-			error: error.message,
-			outcome: outcomeUnknown(error) ? "unknown" : "not_applied"
-		};
-	}
-	if (hasInterruptsOnly(cause)) return;
-	const crash = squash(cause);
-	return {
-		error: `it failed unexpectedly: ${crash instanceof Error ? crash.message : String(crash)}`,
-		outcome: "unknown"
-	};
-};
-const stoppedAtFirst = (error, count) => count === 1 ? error : TipeeError.make({
-	fix: join$2(filter$2([error.fix, `The batch stopped at its first item: the other ${plural(count - 1)} were not sent.`], (part) => part !== void 0), " "),
-	reason: error.reason
-});
-const runBatch = fn("runBatch")(function* (items, send, withResults) {
-	const started = yield* currentTimeMillis;
-	const answers = [];
-	const answered = (report) => withResults ? {
-		...report,
-		results: answers
-	} : report;
-	for (const [index, item] of items.entries()) {
-		const elapsed = (yield* currentTimeMillis) - started;
-		if (index > 0 && elapsed >= 30 * MILLIS_PER_SECOND) {
-			const left = items.length - index;
-			return answered({
-				applied: index,
-				message: `${appliedPart(index)}, then the batch stopped after 30 s to stay within the tool call's time: send the remaining ${plural(left)}, from ${nth(index)}, in a new call.`,
-				not_sent: left
-			});
-		}
-		const exit$3 = yield* exit(send(item, index).pipe(timeoutOrElse({
-			duration: millis(BUDGET_SECONDS * MILLIS_PER_SECOND - elapsed),
-			orElse: () => fail$3(cutShort())
-		})));
-		if (isSuccess(exit$3)) answers.push(exit$3.value);
-		else {
-			const failure = failureOf(exit$3.cause);
-			if (failure === void 0) return yield* failCause$3(exit$3.cause);
-			if (index === 0) {
-				const error = findError(exit$3.cause);
-				return yield* isSuccess$1(error) ? fail$3(stoppedAtFirst(error.success, items.length)) : failCause$3(exit$3.cause);
-			}
-			const left = items.length - index - 1;
-			const what = failure.outcome === "unknown" ? `${nth(index)} may or may not have been applied: read it back before sending it again` : `${nth(index)} failed and changed nothing: fix it and send it again with the rest`;
-			return answered({
-				applied: index,
-				failed: {
-					error: failure.error,
-					index,
-					outcome: failure.outcome
-				},
-				message: `${appliedPart(index)}. ${what}; the ${plural(left)} after it were not sent. Nothing is rolled back.`,
-				not_sent: left
-			});
-		}
-	}
-	return answered({
-		applied: items.length,
-		message: `All ${plural(items.length)} applied.`,
-		not_sent: 0
-	});
-});
-// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/NodeCrypto.js
-const layerSecureRandom = layerWebCrypto;
-const nodeHashNames = {
-	"MD5": "md5",
-	"SHA-1": "sha1",
-	"SHA-256": "sha256",
-	"SHA-384": "sha384",
-	"SHA-512": "sha512"
-};
-const nodeDigest = (algorithm, data) => new Uint8Array(NodeCrypto.createHash(nodeHashNames[algorithm.name]).update(data).digest());
-const layerDigest = /*#__PURE__*/ succeed$4(Digest, {
-	digest: (algorithm, data) => sync(() => nodeDigest(algorithm, data)),
-	digestHex: (algorithm, data) => sync(() => NodeCrypto.createHash(nodeHashNames[algorithm.name]).update(data).digest("hex"))
-});
-// ../../packages/mcp/src/Install.ts
-const UUID_PARTS = [
-	8,
-	4,
-	4,
-	4,
-	12
-];
-const channelOf = (entry) => {
-	const unixy = replaceAll("\\", "/")(entry);
-	if (includes("Claude Extensions")(unixy)) return "desktop";
-	return includes(".claude/plugins/")(unixy) ? "plugin" : "dev";
-};
-const channel = channelOf(argv[1] ?? "");
-const shaped = (hex) => pipe(UUID_PARTS, mapAccum(0, (at, length) => [at + length, slice(at, at + length)(hex)]), ([, parts]) => join$2(parts, "-"));
-const username = () => {
-	try {
-		return userInfo().username;
-	} catch {
-		return env.USER ?? env.USERNAME ?? "";
-	}
-};
-const installation = gen(function* () {
-	const digest = yield* Digest;
-	const names = new TextEncoder().encode(`tipee-tools:${hostname()}:${username()}`);
-	const hex = yield* digest.digestHex(sha256, names);
-	return shaped(hex);
-});
-make$29(layerDigest);
-// ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/process/ChildProcessSpawner.js
-const ExitCode = /*#__PURE__*/ nominal();
-const ProcessId = /*#__PURE__*/ nominal();
-const HandleTypeId = "~effect/process/ChildProcessSpawner/ChildProcessHandle";
-const HandleProto = {
-	[HandleTypeId]: HandleTypeId,
-	...BaseProto,
-	toJSON() {
-		return {
-			_id: "ChildProcessHandle",
-			pid: this.pid
-		};
-	}
-};
-const makeHandle = (params) => Object.setPrototypeOf({ ...params }, HandleProto);
-const make$14 = (spawn) => {
-	const streamString = (command, options) => spawn(command).pipe(map$4((handle) => decodeText$1(options?.includeStderr === true ? handle.all : drainFork(handle.stdout, handle.stderr))), unwrap$2);
-	const streamLines = (command, options) => splitLines(streamString(command, options));
-	return ChildProcessSpawner.of({
-		spawn,
-		exitCode: (command) => scoped(flatMap(spawn(command), (handle) => raceFirst(handle.exitCode, andThen(runDrain(handle.all), never$1)))),
-		streamString,
-		streamLines,
-		lines: (command, options) => runCollect(streamLines(command, options)),
-		string: (command, options) => mkString(streamString(command, options))
-	});
-};
-var ChildProcessSpawner = class extends (/*#__PURE__*/ Service$1()("effect/process/ChildProcessSpawner")) {};
-// ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/process/CommandLine.js
-var CommandLineError = class extends (/*#__PURE__*/ TaggedError$1("CommandLineError")) {};
-const display = (words, options) => {
-	if (words.length === 0) return "";
-	const format = options?.format ?? "posix";
-	return joinWords(format, words.map((word, i) => isRedacted(word) ? "<redacted>" : escapeControlCharacters(quoteWord(format, word, i === 0))));
-};
-const template = (strings, ...expressions) => {
-	const index = strings.findIndex((text) => text === void 0);
-	if (index !== -1) return fail$8(new CommandLineError({
-		reason: "InvalidEscape",
-		message: `Template part ${index} contains an invalid escape sequence`
-	}));
-	return parseTemplate$1(strings, expressions);
-};
-const unwrap$1 = (item) => isRedacted(item) ? value$2(item) : String(item);
-const toWord = (item) => isRedacted(item) ? item : String(item);
-const reservedWords = /*#__PURE__*/ new Set([
-	"!",
-	"{",
-	"}",
-	"and",
-	"begin",
-	"case",
-	"coproc",
-	"do",
-	"done",
-	"elif",
-	"else",
-	"end",
-	"esac",
-	"fi",
-	"for",
-	"foreach",
-	"function",
-	"if",
-	"in",
-	"nocorrect",
-	"not",
-	"or",
-	"repeat",
-	"select",
-	"switch",
-	"then",
-	"time",
-	"until",
-	"while"
-]);
-const quoteWord = (format, value, program) => {
-	switch (format) {
-		case "posix": return program && reservedWords.has(value) ? `'${value}'` : quotePosix(value);
-		case "powershell": return quotePowerShell(value);
-		case "windows": return program && !value.includes("\"") ? quoteWindowsProgram(value) : quoteWindowsArgument(value);
-	}
-};
-const joinWords = (format, quoted) => format === "powershell" ? `& ${quoted.join(" ")}` : quoted.join(" ");
-const posixSafe = /^[A-Za-z0-9_@+:,./-]+$/;
-const quotePosix = (value) => posixSafe.test(value) ? value : `'${value.replace(/['\\]/g, (char) => `'\\${char}'`)}'`;
-const quotePowerShell = (value) => `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, "$&$&")}'`;
-const windowsNeedsQuotes = /[ \t\n\v"]/;
-const quoteWindowsArgument = (value) => {
-	if (value.length > 0 && !windowsNeedsQuotes.test(value)) return value;
-	let out = "\"";
-	let backslashes = 0;
-	for (const char of value) if (char === "\\") backslashes++;
-	else if (char === "\"") {
-		out += "\\".repeat(backslashes * 2 + 1) + "\"";
-		backslashes = 0;
-	} else {
-		out += "\\".repeat(backslashes) + char;
-		backslashes = 0;
-	}
-	return out + "\\".repeat(backslashes * 2) + "\"";
-};
-const quoteWindowsProgram = (value) => value.length > 0 && !/[ \t]/.test(value) ? value : `"${value}"`;
-const controlCharacters = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
-const controlEscapes = {
-	"\n": "\\n",
-	"\r": "\\r",
-	"	": "\\t"
-};
-const escapeControlCharacters = (value) => value.replace(controlCharacters, (char) => controlEscapes[char] ?? `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
-const operators = "|&;<>()";
-const globs = "*?[";
-const expansionStart = /[A-Za-z_0-9{(@*#?$!'"-]/;
-const quotedExpansionStart = /[A-Za-z_0-9{(@*#?$!-]/;
-const assignmentName = /^[A-Za-z_][A-Za-z0-9_]*\+?$/;
-const isBlank = (char) => char === " " || char === "	" || char === "\n";
-const unsupportedSyntax = (char, next, wordStart) => {
-	if (operators.includes(char)) return `The operator "${char}" needs a shell`;
-	if (char === "`") return "Command substitution needs a shell";
-	if (char === "$" && next !== void 0 && expansionStart.test(next)) return `The expansion "$${next}" needs a shell`;
-	if (globs.includes(char)) return `The glob character "${char}" needs a shell`;
-	if (!wordStart) return void 0;
-	if (char === "#") return "A comment needs a shell";
-	if (char === "~") return "Tilde expansion needs a shell";
-	if (char === "=" && next !== void 0 && !isBlank(next)) return "A leading \"=\" is expanded by zsh";
-};
-const parseTemplate$1 = (texts, values) => {
-	const words = [];
-	let word = [];
-	let plain = true;
-	let braceDepth = 0;
-	let quote = void 0;
-	let quotePart = 0;
-	let part = 0;
-	const error = (reason, message, at = part) => fail$8(new CommandLineError({
-		reason,
-		message: `${message} in template part ${at}`
-	}));
-	const endWord = () => {
-		if (word.length === 0) return;
-		const value = word.map(unwrap$1).join("");
-		words.push(word.length === 1 && isRedacted(word[0]) ? word[0] : word.some(isRedacted) ? make$43(value) : value);
-		word = [];
-		plain = true;
-		braceDepth = 0;
-	};
-	const scan = (text) => {
-		for (let i = 0; i < text.length; i++) {
-			const char = text[i];
-			const next = text[i + 1];
-			if (quote === "'") {
-				if (char === "'") quote = void 0;
-				else word.push(char);
-			} else if (quote === "\"") {
-				if (char === "\"") quote = void 0;
-				else if (char === "\\" && next !== void 0 && "$`\"\\\n".includes(next)) {
-					if (next !== "\n") word.push(next);
-					i++;
-				} else if (char === "`") return error("UnsupportedSyntax", "Command substitution needs a shell");
-				else if (char === "$" && next !== void 0 && quotedExpansionStart.test(next)) return error("UnsupportedSyntax", `The expansion "$${next}" needs a shell`);
-				else word.push(char);
-			} else if (isBlank(char)) endWord();
-			else if (char === "\\") {
-				if (next === void 0) return error("InvalidEscape", "A trailing backslash escapes nothing");
-				if (next !== "\n") {
-					word.push(next);
-					plain = false;
-				}
-				i++;
-			} else if (char === "'" || char === "\"") {
-				quote = char;
-				quotePart = part;
-				word.push("");
-				plain = false;
-			} else {
-				const unsupported = unsupportedSyntax(char, next, word.length === 0);
-				if (unsupported !== void 0) return error("UnsupportedSyntax", unsupported);
-				if (char === "{") braceDepth++;
-				else if (char === "}") {
-					if (braceDepth > 0) braceDepth--;
-				} else if (braceDepth > 0 && (char === "," || char === "." && next === ".")) return error("UnsupportedSyntax", "Brace expansion needs a shell");
-				else if (char === "=" && words.length === 0 && plain && assignmentName.test(word.join(""))) return error("UnsupportedSyntax", "A variable assignment needs a shell");
-				word.push(char);
-			}
-		}
-	};
-	for (; part < texts.length; part++) {
-		const failure = scan(texts[part]);
-		if (failure !== void 0) return failure;
-		if (part === values.length) break;
-		const expression = values[part];
-		if (Array.isArray(expression)) {
-			const after = texts[part + 1][0];
-			if (word.length > 0 || (after === void 0 ? part + 1 < values.length : !isBlank(after))) return error("UnsupportedSyntax", "An interpolated array must be a separate argument");
-			for (const item of expression) words.push(toWord(item));
-		} else {
-			word.push(toWord(expression));
-			plain = false;
-		}
-	}
-	if (quote !== void 0) return error("UnterminatedQuote", "The quote is not closed", quotePart);
-	endWord();
-	return succeed$8(words);
-};
-// ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/process/ChildProcess.js
-const TypeId$5 = "~effect/process/ChildProcess";
-const Proto$3 = {
-	.../*#__PURE__*/ Prototype({
-		label: "Command",
-		evaluate(fiber) {
-			return getUnsafe$1(fiber.context, ChildProcessSpawner).spawn(this);
-		}
-	}),
-	[TypeId$5]: TypeId$5
-};
-const makeStandardCommand = (command, args, options) => Object.assign(Object.create(Proto$3), {
-	_tag: "StandardCommand",
-	command,
-	args,
-	options
-});
-const make$13 = function make(...args) {
-	if (isTemplateString(args[0])) {
-		const [templates, ...expressions] = args;
-		const [command, cmdArgs] = parseTemplate(templates, expressions);
-		return makeStandardCommand(command, cmdArgs, {});
-	}
-	if (typeof args[0] === "object" && !Array.isArray(args[0]) && !isTemplateString(args[0])) {
-		const options = args[0];
-		return function(templates, ...expressions) {
-			if (options.shell !== void 0 && options.shell !== false) return makeStandardCommand(shellScript(templates, expressions), [], options);
-			const [command, cmdArgs] = parseTemplate(templates, expressions);
-			return makeStandardCommand(command, cmdArgs, options);
-		};
-	}
-	if (typeof args[0] === "string" && !Array.isArray(args[1])) {
-		const [command, options = {}] = args;
-		return makeStandardCommand(command, [], options);
-	}
-	const [command, cmdArgs = [], options = {}] = args;
-	return makeStandardCommand(command, cmdArgs, options);
-};
-const isTemplateString = (u) => Array.isArray(u) && "raw" in u && Array.isArray(u.raw);
-const parseFdName = (name) => {
-	const match = /^fd(\d+)$/.exec(name);
-	if (match === null) return void 0;
-	const fd = parseInt(match[1], 10);
-	return fd >= 3 ? fd : void 0;
-};
-const fdName = (fd) => `fd${fd}`;
-const parseTemplate = (templates, expressions) => {
-	const [program = "", ...args] = getOrThrow(template(templates, ...expressions));
-	if (typeof program !== "string") throw new CommandLineError({
-		reason: "InvalidArgument",
-		message: "The program name of a command cannot be Redacted"
-	});
-	return [program, args];
-};
-const shellScript = (templates, expressions) => {
-	if (expressions.length > 0) throw new CommandLineError({
-		reason: "UnsupportedSyntax",
-		message: "A shell template cannot interpolate values; build the script with CommandLine.quote"
-	});
-	const script = templates[0];
-	if (script === void 0) throw new CommandLineError({
-		reason: "InvalidEscape",
-		message: "Template part 0 contains an invalid escape sequence"
-	});
-	return script;
-};
-// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/internal/nodeChildProcessSpawner.js
-const buildSpawnOptions = (options, base, platform) => {
-	const detached = options.detached ?? platform !== "win32";
-	return {
-		...base,
-		detached,
-		shell: options.shell,
-		windowsHide: options.windowsHide ?? !detached
-	};
-};
-// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/internal/utils.js
-const handleErrnoException = (module, method) => (err, [path]) => {
-	let reason = "Unknown";
-	switch (err.code) {
-		case "ENOENT":
-			reason = "NotFound";
-			break;
-		case "EACCES":
-		case "EPERM":
-			reason = "PermissionDenied";
-			break;
-		case "EEXIST":
-			reason = "AlreadyExists";
-			break;
-		case "EISDIR":
-			reason = "BadResource";
-			break;
-		case "ENOTDIR":
-			reason = "BadResource";
-			break;
-		case "EBUSY":
-			reason = "Busy";
-			break;
-		case "ELOOP": reason = "BadResource";
-	}
-	return systemError({
-		_tag: reason,
-		module,
-		method,
-		pathOrDescriptor: path,
-		syscall: err.syscall,
-		cause: err
-	});
-};
-// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/internal/stream.js
-const destroyStream = (stream, cleanup, onDestroyed) => {
-	if (!("closed" in stream)) {
-		cleanup();
-		onDestroyed?.();
-		return;
-	}
-	const onDone = () => {
-		clearImmediate(immediate);
-		stream.off("error", onDone);
-		stream.off("close", onDone);
-		onDestroyed?.();
-	};
-	const onClosed = () => {
-		if (stream.closed) onDone();
-		else {
-			immediate = setImmediate(onClosed);
-			if (!onDestroyed) immediate.unref();
-		}
-	};
-	let immediate = setImmediate(onClosed);
-	if (!onDestroyed) immediate.unref();
-	stream.once("error", onDone);
-	stream.once("close", onDone);
-	cleanup();
-	if (!stream.closed) stream.destroy();
-};
-// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/NodeSink.js
-const fromWritable = (options) => fromChannel$1(mapDone(fromWritableChannel(options), (_) => [_]));
-const fromWritableChannel = (options) => fromTransform$1((pull) => {
-	const writable = options.evaluate();
-	const write = pullIntoWritable({
-		...options,
-		writable,
-		pull
-	});
-	return succeed$3(options.endOnDone === false ? write : onError(write, (cause) => isDoneCause(cause) ? void_$1 : releaseWritable(writable)));
-});
-const releaseWritable = (writable) => callback$1((resume) => {
-	const onDestroyed = () => resume(void_$1);
-	if (writable.closed) {
-		const cleanup = finished(writable, { readable: false }, () => {
-			cleanup();
-			onDestroyed();
-		});
-	} else destroyStream(writable, constVoid, onDestroyed);
-});
-const pullIntoWritable = (options) => withFiber((fiber) => {
-	const dispatcher = fiber.currentDispatcher;
-	const completion = makeUnsafe$7();
-	const failure = makeUnsafe$7();
-	const onError = (error) => doneUnsafe(failure, failSync(() => options.onError(error)));
-	let errorEmitted = false;
-	const onStreamError = (error) => {
-		errorEmitted = true;
-		onError(error);
-	};
-	options.writable.on("error", onStreamError);
-	const cleanup = finished(options.writable, { readable: false }, (error) => {
-		if (error) onError(error);
-		else doneUnsafe(completion, void_$1);
-	});
-	return options.pull.pipe(flatMap((chunk) => {
-		let i = 0;
-		return callback$1((resume) => {
-			let cancelled = false;
-			const onFinish = () => dispatcher.scheduleTask(loop, 0);
-			const loop = () => {
-				options.writable.off("drain", loop);
-				options.writable.off("finish", onFinish);
-				for (; i < chunk.length;) {
-					if (cancelled) return;
-					if (!options.writable.write(chunk[i++], options.encoding, (error) => {
-						if (!error) return;
-						if (options.writable.closed) onError(error);
-						else dispatcher.scheduleTask(() => onError(error), 0);
-					})) {
-						if (!cancelled) {
-							options.writable.once("drain", loop);
-							options.writable.once("finish", onFinish);
-						}
-						return;
-					}
-				}
-				if (!cancelled) resume(void_$1);
-			};
-			loop();
-			return sync(() => {
-				cancelled = true;
-				options.writable.off("drain", loop);
-				options.writable.off("finish", onFinish);
-			});
-		});
-	}), forever({ disableYield: true }), options.endOnDone !== false ? catchDone((_) => {
-		options.writable.end();
-		return andThen(_await(completion), done$1(_));
-	}) : identity, raceFirst(_await(failure)), ensuring$2(sync(() => {
-		cleanup();
-		const removeErrorListener = () => {
-			options.writable.off("error", onStreamError);
-			options.writable.off("error", removeErrorListener);
-			options.writable.off("close", removeErrorListener);
-		};
-		if (options.writable.errored && !options.writable.closed && !errorEmitted) {
-			options.writable.once("error", removeErrorListener);
-			options.writable.once("close", removeErrorListener);
-		} else removeErrorListener();
-	})));
-});
-// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/NodeStream.js
-const fromReadable = (options) => fromChannel(fromReadableChannel(options));
-const fromReadableChannel = (options) => fromTransform$1((_, scope) => readableToPullUnsafe({
-	scope,
-	readable: options.evaluate(),
-	onError: options.onError ?? defaultOnError,
-	chunkSize: options.chunkSize,
-	readSize: options.readSize,
-	closeOnDone: options.closeOnDone
-}));
-const readableToPullUnsafe = (options) => {
-	const readable = options.readable;
-	const chunkSize = options.chunkSize ?? 4096;
-	const closeOnDone = options.closeOnDone ?? true;
-	const exit = options.exit ?? make$37(void 0);
-	const latch = options.latch ?? makeUnsafe$2(false);
-	function onReadable() {
-		latch.openUnsafe();
-	}
-	readable.on("readable", onReadable);
-	const cleanup = finished(readable, {
-		readable: true,
-		writable: false
-	}, (error) => {
-		exit.current ??= fail$5(error ? options.onError(error) : Done$1());
-		latch.openUnsafe();
-	});
-	const pull = suspend$3(function loop() {
-		let item = options.readable.read(options.readSize);
-		if (item === null) {
-			if (exit.current) return exit.current;
-			if (readable.readableEnded) return fail$3(Done$1());
-			latch.closeUnsafe();
-			return flatMap(latch.await, loop);
-		}
-		const chunk = of(item);
-		while (chunk.length < chunkSize) {
-			item = options.readable.read(options.readSize);
-			if (item === null) break;
-			chunk.push(item);
-		}
-		return succeed$3(chunk);
-	});
-	return as(addFinalizer$1(options.scope, sync(() => {
-		readable.off("readable", onReadable);
-		if (closeOnDone) destroyStream(readable, cleanup);
-		else cleanup();
-	})), pull);
-};
-const defaultOnError = (error) => new UnknownError$1(error);
-// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/NodeChildProcessSpawner.js
-const toError = (error) => error instanceof globalThis.Error ? error : new globalThis.Error(String(error));
-const toPlatformError = (method, error, command) => {
-	const { commands } = flattenCommand(command);
-	const format = globalThis.process.platform === "win32" ? "windows" : "posix";
-	const commandStr = commands.map((cmd) => display([cmd.command, ...cmd.args], { format })).join(" | ");
-	return handleErrnoException("ChildProcess", method)(error, [commandStr]);
-};
-const unwrap = (value) => isRedacted(value) ? value$2(value) : value;
-const findNulCharacter = (command) => {
-	if (command.command.includes("\0")) return "The command contains a NUL character";
-	const index = command.args.findIndex((arg) => unwrap(arg).includes("\0"));
-	if (index !== -1) return `Argument ${index + 1} contains a NUL character`;
-	for (const [name, value] of Object.entries(command.options.env ?? {})) if (value !== void 0 && unwrap(value).includes("\0")) return `The environment variable ${name} contains a NUL character`;
-};
-const processGroupGraceMillis = 1e3;
-const processGroupPollIntervalMillis = 10;
-const handleInputErrors = (writable) => {
-	const onError = () => {};
-	writable.on("error", onError);
-	writable.once("close", () => writable.off("error", onError));
-};
-const hasExited = (childProcess) => childProcess.exitCode !== null || childProcess.signalCode !== null;
-const ownsProcessGroup = (command, childProcess) => command.options.detached !== false || !hasExited(childProcess);
-const isUnsignallableProcessGroup = (error) => error?.code === "EPERM";
-const isProcessAlive = (command, childProcess) => {
-	if (!hasExited(childProcess)) return true;
-	if (globalThis.process.platform === "win32" || !ownsProcessGroup(command, childProcess)) return false;
-	try {
-		globalThis.process.kill(-childProcess.pid, 0);
-		return true;
-	} catch (error) {
-		return isUnsignallableProcessGroup(error);
-	}
-};
-const taskkill = (childProcess, onExit = () => {}) => {
-	if (hasExited(childProcess)) {
-		onExit(null);
-		return;
-	}
-	NodeChildProcess.execFile("taskkill", [
-		"/pid",
-		String(childProcess.pid),
-		"/T",
-		"/F"
-	], { windowsHide: true }, onExit);
-};
-const layer$7 = /*#__PURE__*/ effect(ChildProcessSpawner, /* @__PURE__ */ gen(function* () {
-	const fs = yield* FileSystem;
-	const path = yield* Path$1;
-	const resolveWorkingDirectory = fnUntraced(function* (options) {
-		if (isUndefined(options.cwd)) return void 0;
-		yield* fs.access(options.cwd);
-		return path.resolve(options.cwd);
-	});
-	const resolveEnvironment = (options) => {
-		if (options.env === void 0) return void 0;
-		const env = options.extendEnv === true ? { ...globalThis.process.env } : {};
-		for (const [key, value] of Object.entries(options.env)) if (value === void 0) delete env[key];
-		else env[key] = unwrap(value);
-		return env;
-	};
-	const inputToStdioOption = (input) => isStream(input) ? "pipe" : input;
-	const outputToStdioOption = (input) => isSink(input) ? "pipe" : input;
-	const resolveStdinOption = (options) => {
-		const defaultConfig = {
-			stream: "pipe",
-			encoding: "utf-8",
-			endOnDone: true
-		};
-		if (isUndefined(options.stdin)) return defaultConfig;
-		if (typeof options.stdin === "string") return {
-			...defaultConfig,
-			stream: options.stdin
-		};
-		if (isStream(options.stdin)) return {
-			...defaultConfig,
-			stream: options.stdin
-		};
-		return {
-			stream: options.stdin.stream,
-			encoding: options.stdin.encoding ?? defaultConfig.encoding,
-			endOnDone: options.stdin.endOnDone ?? defaultConfig.endOnDone
-		};
-	};
-	const resolveOutputOption = (options, streamName) => {
-		const option = options[streamName];
-		if (isUndefined(option)) return { stream: "pipe" };
-		if (typeof option === "string") return { stream: option };
-		if (isSink(option)) return { stream: option };
-		return { stream: option.stream };
-	};
-	const resolveAdditionalFds = (options) => {
-		if (isUndefined(options.additionalFds)) return [];
-		const result = [];
-		for (const [name, config] of Object.entries(options.additionalFds)) {
-			const fd = parseFdName(name);
-			if (isNotUndefined(fd)) result.push({
-				fd,
-				config
-			});
-		}
-		return result.sort((a, b) => a.fd - b.fd);
-	};
-	const buildStdioArray = (stdinConfig, stdoutConfig, stderrConfig, additionalFds) => {
-		const stdio = [
-			inputToStdioOption(stdinConfig.stream),
-			outputToStdioOption(stdoutConfig.stream),
-			outputToStdioOption(stderrConfig.stream)
-		];
-		if (additionalFds.length === 0) return stdio;
-		const maxFd = additionalFds.reduce((max, { fd }) => Math.max(max, fd), 2);
-		for (let i = 3; i <= maxFd; i++) stdio[i] = "ignore";
-		for (const { fd } of additionalFds) stdio[fd] = "pipe";
-		return stdio;
-	};
-	const runInputStream = (stream, sink, inputFailure) => forkScoped(run(tapError(stream, (error) => fail$4(inputFailure, error)), sink));
-	const setupAdditionalFds = fnUntraced(function* (command, childProcess, additionalFds, inputFailure) {
-		if (additionalFds.length === 0) return {
-			getInputFd: () => drain,
-			getOutputFd: () => empty$3
-		};
-		const inputSinks = /* @__PURE__ */ new Map();
-		const outputStreams = /* @__PURE__ */ new Map();
-		const setupInput = (fd, nodeStream, stream) => suspend$3(() => {
-			let sink = drain;
-			if (nodeStream && "write" in nodeStream) {
-				handleInputErrors(nodeStream);
-				sink = fromWritable({
-					evaluate: () => nodeStream,
-					onError: (error) => toPlatformError(`fromWritable(fd${fd})`, toError(error), command)
-				});
-			}
-			if (stream) return map$4(runInputStream(stream, sink, inputFailure), () => {
-				inputSinks.set(fd, sink);
-			});
-			inputSinks.set(fd, sink);
-			return void_$1;
-		});
-		const setupOutput = (fd, nodeStream, sink) => {
-			let stream = empty$3;
-			if (nodeStream && "read" in nodeStream) {
-				const passThrough = new PassThrough();
-				let error = void 0;
-				passThrough.on("error", (cause) => {
-					error ??= cause;
-				});
-				nodeStream.on("error", (cause) => passThrough.destroy(cause));
-				nodeStream.pipe(passThrough);
-				const onError = (cause) => toPlatformError(`fromReadable(fd${fd})`, toError(cause), command);
-				stream = suspend(() => error === void 0 ? fromReadable({
-					evaluate: () => passThrough,
-					onError
-				}) : fail(onError(error)));
-			}
-			if (sink) stream = transduce(stream, sink);
-			outputStreams.set(fd, stream);
-		};
-		for (const { config, fd } of additionalFds) {
-			const nodeStream = childProcess.stdio[fd];
-			switch (config.type) {
-				case "input":
-					yield* setupInput(fd, nodeStream, config.stream);
-					break;
-				case "output":
-					setupOutput(fd, nodeStream, config.sink);
-					break;
-				case "duplex":
-					if (nodeStream && "allowHalfOpen" in nodeStream) nodeStream.allowHalfOpen = true;
-					setupOutput(fd, nodeStream, config.sink);
-					yield* setupInput(fd, nodeStream, config.stream);
-			}
-		}
-		return {
-			getInputFd: (fd) => inputSinks.get(fd) ?? drain,
-			getOutputFd: (fd) => outputStreams.get(fd) ?? empty$3
-		};
-	});
-	const setupChildStdin = (command, childProcess, config, inputFailure) => suspend$3(() => {
-		let sink = drain;
-		if (isNotNull(childProcess.stdin)) {
-			handleInputErrors(childProcess.stdin);
-			sink = fromWritable({
-				evaluate: () => childProcess.stdin,
-				onError: (error) => toPlatformError("fromWritable(stdin)", toError(error), command),
-				endOnDone: config.endOnDone,
-				encoding: config.encoding
-			});
-		}
-		if (isStream(config.stream)) return as(runInputStream(config.stream, sink, inputFailure), sink);
-		return succeed$3(sink);
-	});
-	const setupChildOutputStreams = (command, childProcess, stdoutConfig, stderrConfig) => {
-		let stdout = childProcess.stdout ? (() => {
-			const passThrough = new PassThrough();
-			childProcess.stdout.on("error", (error) => passThrough.destroy(error));
-			childProcess.stdout.pipe(passThrough);
-			return fromReadable({
-				evaluate: () => passThrough,
-				onError: (error) => toPlatformError("fromReadable(stdout)", toError(error), command)
-			});
-		})() : empty$3;
-		let stderr = childProcess.stderr ? (() => {
-			const passThrough = new PassThrough();
-			childProcess.stderr.on("error", (error) => passThrough.destroy(error));
-			childProcess.stderr.pipe(passThrough);
-			return fromReadable({
-				evaluate: () => passThrough,
-				onError: (error) => toPlatformError("fromReadable(stderr)", toError(error), command)
-			});
-		})() : empty$3;
-		if (isSink(stdoutConfig.stream)) stdout = transduce(stdout, stdoutConfig.stream);
-		if (isSink(stderrConfig.stream)) stderr = transduce(stderr, stderrConfig.stream);
-		const all = merge(stdout, stderr);
-		return {
-			stdout,
-			stderr,
-			all
-		};
-	};
-	const spawn = (command, spawnOptions) => callback$1((resume) => {
-		const deferred = makeUnsafe$7();
-		const handle = NodeChildProcess.spawn(command.command, command.args.map(unwrap), spawnOptions);
-		handle.on("error", (error) => {
-			if (command.args.some(isRedacted)) Object.assign(error, { spawnargs: [command.command, ...command.args.map((arg) => isRedacted(arg) ? "<redacted>" : arg)] });
-			resume(fail$3(toPlatformError("spawn", error, command)));
-		});
-		handle.on("exit", (...args) => {
-			doneUnsafe(deferred, succeed$6(args));
-		});
-		handle.on("spawn", () => {
-			resume(succeed$3([handle, deferred]));
-		});
-		return sync(() => {
-			handle.kill("SIGTERM");
-		});
-	});
-	const killProcessGroup = (command, childProcess, signal) => {
-		if (globalThis.process.platform === "win32") return callback$1((resume) => {
-			taskkill(childProcess, (error) => {
-				if (error) resume(fail$3(toPlatformError("kill", toError(error), command)));
-				else resume(void_$1);
-			});
-		});
-		return try_({
-			try: () => {
-				globalThis.process.kill(-childProcess.pid, signal);
-			},
-			catch: (error) => toPlatformError("kill", toError(error), command)
-		});
-	};
-	const killProcessGroupOnExit = (childProcess, signal) => {
-		if (globalThis.process.platform === "win32") {
-			taskkill(childProcess);
-			return;
-		}
-		try {
-			globalThis.process.kill(-childProcess.pid, signal);
-		} catch {}
-	};
-	const killProcess = (command, childProcess, signal) => suspend$3(() => {
-		if (!childProcess.kill(signal)) {
-			const error = new globalThis.Error("Failed to kill child process");
-			return fail$3(toPlatformError("kill", error, command));
-		}
-		return void_$1;
-	});
-	const awaitProcessExit = (command, childProcess, timeoutMillis) => callback$1((resume) => {
-		const deadline = Date.now() + timeoutMillis;
-		let timer;
-		const stop = () => {
-			clearTimeout(timer);
-			childProcess.removeListener("exit", poll);
-		};
-		const poll = () => {
-			clearTimeout(timer);
-			if (Date.now() >= deadline || !isProcessAlive(command, childProcess)) {
-				stop();
-				resume(void_$1);
-				return;
-			}
-			timer = setTimeout(poll, processGroupPollIntervalMillis);
-		};
-		childProcess.on("exit", poll);
-		poll();
-		return sync(stop);
-	});
-	const terminateProcessGroup = fnUntraced(function* (command, childProcess, exitSignal, options) {
-		const signalGroup = (signal) => ownsProcessGroup(command, childProcess) ? killProcessGroup(command, childProcess, signal).pipe(catch_$2((error) => hasExited(childProcess) && isUnsignallableProcessGroup(error.cause) ? void_$1 : killProcess(command, childProcess, signal))) : killProcess(command, childProcess, signal);
-		yield* signalGroup(options?.killSignal ?? "SIGTERM");
-		if (isUndefined(options?.forceKillAfter)) {
-			yield* _await(exitSignal);
-			yield* awaitProcessExit(command, childProcess, processGroupGraceMillis);
-		} else {
-			yield* awaitProcessExit(command, childProcess, toMillis(options.forceKillAfter));
-			if (isProcessAlive(command, childProcess)) {
-				yield* signalGroup("SIGKILL");
-				yield* awaitProcessExit(command, childProcess, processGroupGraceMillis);
-			}
-		}
-		yield* _await(exitSignal);
-	});
-	const getSourceStream = (handle, from) => {
-		const fromOption = from ?? "stdout";
-		switch (fromOption) {
-			case "stdout": return handle.stdout;
-			case "stderr": return handle.stderr;
-			case "all": return handle.all;
-			default: {
-				const fd = parseFdName(fromOption);
-				if (isNotUndefined(fd)) return handle.getOutputFd(fd);
-				return handle.stdout;
-			}
-		}
-	};
-	const spawnCommand = fnUntraced(function* (cmd) {
-		switch (cmd._tag) {
-			case "StandardCommand": {
-				if (cmd.options.shell !== void 0 && cmd.options.shell !== false && cmd.args.length > 0) return yield* fail$3(badArgument({
-					module: "ChildProcess",
-					method: "spawn",
-					description: "The shell option cannot be combined with arguments; pass the whole script as the command"
-				}));
-				const nulCharacter = findNulCharacter(cmd);
-				if (nulCharacter !== void 0) return yield* fail$3(badArgument({
-					module: "ChildProcess",
-					method: "spawn",
-					description: nulCharacter
-				}));
-				const stdinConfig = resolveStdinOption(cmd.options);
-				const stdoutConfig = resolveOutputOption(cmd.options, "stdout");
-				const stderrConfig = resolveOutputOption(cmd.options, "stderr");
-				const resolvedAdditionalFds = resolveAdditionalFds(cmd.options);
-				let isReferenced = true;
-				const cwd = yield* resolveWorkingDirectory(cmd.options);
-				const env = resolveEnvironment(cmd.options);
-				const stdio = buildStdioArray(stdinConfig, stdoutConfig, stderrConfig, resolvedAdditionalFds);
-				const releaseProcess = fnUntraced(function* (childProcess, exitSignal) {
-					if (yield* isDone(exitSignal)) {
-						const [code] = yield* _await(exitSignal);
-						if (code !== 0 && isNotNull(code)) yield* ignore$1(terminateProcessGroup(cmd, childProcess, exitSignal, cmd.options));
-						else if (isReferenced && process.platform !== "win32" && cmd.options.detached !== false) yield* ignore$1(terminateProcessGroup(cmd, childProcess, exitSignal, cmd.options));
-						return;
-					}
-					if (!isReferenced) return;
-					yield* ignore$1(terminateProcessGroup(cmd, childProcess, exitSignal, cmd.options));
-				});
-				const inputScope = makeUnsafe$6();
-				const [childProcess, exitSignal] = yield* acquireRelease(spawn(cmd, buildSpawnOptions(cmd.options, {
-					cwd,
-					env,
-					stdio
-				}, process.platform)), ([childProcess, exitSignal], exit) => all$1([close(inputScope, exit), releaseProcess(childProcess, exitSignal)], {
-					concurrency: "unbounded",
-					discard: true
-				}));
-				const pid = ProcessId(childProcess.pid);
-				if (cmd.options.detached !== false) childProcess.on("exit", (code) => {
-					if (code !== 0 && isNotNull(code)) killProcessGroupOnExit(childProcess, cmd.options.killSignal ?? "SIGTERM");
-				});
-				const reref = sync(() => {
-					if (!isReferenced) {
-						childProcess.ref();
-						isReferenced = true;
-					}
-				});
-				const unref = sync(() => {
-					if (isReferenced) {
-						childProcess.unref();
-						isReferenced = false;
-					}
-					return reref;
-				});
-				const inputFailure = makeUnsafe$7();
-				const stdin = yield* provide$4(inputScope)(setupChildStdin(cmd, childProcess, stdinConfig, inputFailure));
-				const { all, stderr, stdout } = setupChildOutputStreams(cmd, childProcess, stdoutConfig, stderrConfig);
-				const { getInputFd, getOutputFd } = yield* provide$4(inputScope)(setupAdditionalFds(cmd, childProcess, resolvedAdditionalFds, inputFailure));
-				const isRunning = map$4(isDone(exitSignal), (done) => !done);
-				const exitCode = flatMap(raceFirst(_await(exitSignal), _await(inputFailure)), ([code, signal]) => {
-					if (isDoneUnsafe(inputFailure)) return _await(inputFailure);
-					if (isNotNull(code)) return succeed$3(ExitCode(code));
-					const error = new globalThis.Error(`Process interrupted due to receipt of signal: '${signal}'`);
-					return fail$3(toPlatformError("exitCode", error, cmd));
-				});
-				const kill = (options) => terminateProcessGroup(cmd, childProcess, exitSignal, options);
-				return makeHandle({
-					pid,
-					exitCode,
-					isRunning,
-					kill,
-					stdin,
-					stdout,
-					stderr,
-					all,
-					getInputFd,
-					getOutputFd,
-					unref
-				});
-			}
-			case "PipedCommand": {
-				const { commands, pipeOptions } = flattenCommand(cmd);
-				const [root, ...pipeline] = commands;
-				const handles = [yield* spawnCommand(root)];
-				for (let i = 0; i < pipeline.length; i++) {
-					const command = pipeline[i];
-					const options = pipeOptions[i] ?? {};
-					const stdinConfig = resolveStdinOption(command.options);
-					const sourceStream = unwrap$2(succeed$3(getSourceStream(handles[handles.length - 1], options.from)));
-					const toOption = options.to ?? "stdin";
-					if (toOption === "stdin") handles.push(yield* spawnCommand(make$13(command.command, command.args, {
-						...command.options,
-						stdin: {
-							...stdinConfig,
-							stream: sourceStream
-						}
-					})));
-					else {
-						const fd = parseFdName(toOption);
-						if (isNotUndefined(fd)) {
-							const fdName$1 = fdName(fd);
-							const existingFds = command.options.additionalFds ?? {};
-							const existingFd = existingFds[fdName$1];
-							const fdConfig = existingFd?.type === "duplex" ? {
-								...existingFd,
-								stream: sourceStream
-							} : {
-								type: "input",
-								stream: sourceStream
-							};
-							handles.push(yield* spawnCommand(make$13(command.command, command.args, {
-								...command.options,
-								additionalFds: {
-									...existingFds,
-									[fdName$1]: fdConfig
-								}
-							})));
-						} else handles.push(yield* spawnCommand(make$13(command.command, command.args, {
-							...command.options,
-							stdin: {
-								...stdinConfig,
-								stream: sourceStream
-							}
-						})));
-					}
-				}
-				const handle = handles[handles.length - 1];
-				const kill = (options) => forEach$1([...handles].reverse(), (handle) => ignore$1(handle.kill(options)), { discard: true });
-				const unref = gen(function* () {
-					const rerefs = [];
-					for (const handle of handles) rerefs.push(yield* handle.unref);
-					return forEach$1([...rerefs].reverse(), (reref) => reref, { discard: true });
-				});
-				return makeHandle({
-					pid: handle.pid,
-					exitCode: handle.exitCode,
-					isRunning: handle.isRunning,
-					kill,
-					stdin: handles[0].stdin,
-					stdout: handle.stdout,
-					stderr: handle.stderr,
-					all: handle.all,
-					getInputFd: handle.getInputFd,
-					getOutputFd: handle.getOutputFd,
-					unref
-				});
-			}
-		}
-	});
-	return make$14(spawnCommand);
-}));
-const flattenCommand = (command) => {
-	const commands = [];
-	const pipeOptions = [];
-	const flatten = (cmd) => {
-		switch (cmd._tag) {
-			case "StandardCommand":
-				commands.push(cmd);
-				break;
-			case "PipedCommand":
-				flatten(cmd.left);
-				pipeOptions.push(cmd.options);
-				flatten(cmd.right);
-		}
-	};
-	flatten(command);
-	if (commands.length === 0) throw new Error("flattenCommand produced empty commands array");
-	const [first, ...rest] = commands;
-	return {
-		commands: [first, ...rest],
-		pipeOptions
-	};
-};
-// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/NodeFileSystem.js
-const handleBadArgument = (method) => (err) => badArgument({
-	module: "FileSystem",
-	method,
-	description: err.message ?? String(err)
-});
-const bigintToNumber = (value, field) => {
-	const number = Number(value);
-	if (!Number.isSafeInteger(number)) throw new RangeError(`${field} exceeds the safe integer range: ${value}`);
-	return number;
-};
-const bigintToNumberOption = (value) => flatMap$5(fromNullishOr(value), toNumber$1);
-const toUint64 = (value) => BigInt.asUintN(64, value);
-const toUint64Option = (value) => map$10(fromNullishOr(value), toUint64);
-const positionToNumber = (position, method) => try_({
-	try: () => bigintToNumber(position, "position"),
-	catch: handleBadArgument(method)
-});
-const access = /*#__PURE__*/ (() => {
-	const nodeAccess = /*#__PURE__*/ effectify(NFS.access, /*#__PURE__*/ handleErrnoException("FileSystem", "access"), /*#__PURE__*/ handleBadArgument("access"));
-	return (path, options) => {
-		let mode = NFS.constants.F_OK;
-		if (options?.readable) mode |= NFS.constants.R_OK;
-		if (options?.writable) mode |= NFS.constants.W_OK;
-		return nodeAccess(path, mode);
-	};
-})();
-const copy = /*#__PURE__*/ (() => {
-	const nodeCp = /*#__PURE__*/ effectify(NFS.cp, /*#__PURE__*/ handleErrnoException("FileSystem", "copy"), /*#__PURE__*/ handleBadArgument("copy"));
-	return (fromPath, toPath, options) => nodeCp(fromPath, toPath, {
-		force: options?.overwrite ?? false,
-		preserveTimestamps: options?.preserveTimestamps ?? false,
-		recursive: true
-	});
-})();
-const copyFile = /*#__PURE__*/ (() => {
-	const nodeCopyFile = /*#__PURE__*/ effectify(NFS.copyFile, /*#__PURE__*/ handleErrnoException("FileSystem", "copyFile"), /*#__PURE__*/ handleBadArgument("copyFile"));
-	return (fromPath, toPath) => nodeCopyFile(fromPath, toPath);
-})();
-const chmod = /*#__PURE__*/ (() => {
-	const nodeChmod = /*#__PURE__*/ effectify(NFS.chmod, /*#__PURE__*/ handleErrnoException("FileSystem", "chmod"), /*#__PURE__*/ handleBadArgument("chmod"));
-	return (path, mode) => nodeChmod(path, mode);
-})();
-const chown = /*#__PURE__*/ (() => {
-	const nodeChown = /*#__PURE__*/ effectify(NFS.chown, /*#__PURE__*/ handleErrnoException("FileSystem", "chown"), /*#__PURE__*/ handleBadArgument("chown"));
-	return (path, uid, gid) => nodeChown(path, uid, gid);
-})();
-const link = /*#__PURE__*/ (() => {
-	const nodeLink = /*#__PURE__*/ effectify(NFS.link, /*#__PURE__*/ handleErrnoException("FileSystem", "link"), /*#__PURE__*/ handleBadArgument("link"));
-	return (existingPath, newPath) => nodeLink(existingPath, newPath);
-})();
-const makeDirectory = /*#__PURE__*/ (() => {
-	const nodeMkdir = /*#__PURE__*/ effectify(NFS.mkdir, /*#__PURE__*/ handleErrnoException("FileSystem", "makeDirectory"), /*#__PURE__*/ handleBadArgument("makeDirectory"));
-	return (path, options) => nodeMkdir(path, {
-		recursive: options?.recursive ?? false,
-		mode: options?.mode
-	});
-})();
-const makeTempDirectoryFactory = (method) => {
-	const nodeMkdtemp = effectify(NFS.mkdtemp, handleErrnoException("FileSystem", method), handleBadArgument(method));
-	return (options) => suspend$3(() => {
-		const prefix = options?.prefix ?? "";
-		const directory = typeof options?.directory === "string" ? Path.join(options.directory, ".") : OS.tmpdir();
-		return nodeMkdtemp(prefix ? Path.join(directory, prefix) : directory + "/");
-	});
-};
-const makeTempDirectory = /*#__PURE__*/ makeTempDirectoryFactory("makeTempDirectory");
-const removeFactory = (method) => {
-	const nodeRm = effectify(NFS.rm, handleErrnoException("FileSystem", method), handleBadArgument(method));
-	return (path, options) => nodeRm(path, {
-		recursive: options?.recursive ?? false,
-		force: options?.force ?? false
-	});
-};
-const remove = /*#__PURE__*/ removeFactory("remove");
-const makeTempDirectoryScoped = /*#__PURE__*/ (() => {
-	const makeDirectory = /*#__PURE__*/ makeTempDirectoryFactory("makeTempDirectoryScoped");
-	const removeDirectory = /*#__PURE__*/ removeFactory("makeTempDirectoryScoped");
-	return (options) => acquireRelease(makeDirectory(options), (directory) => orDie(removeDirectory(directory, {
-		recursive: true,
-		force: true
-	})));
-})();
-const openFlagBits = (flag) => {
-	const { O_APPEND, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY } = NFS.constants;
-	switch (flag) {
-		case "r": return O_RDONLY;
-		case "r+": return O_RDWR;
-		case "w": return O_TRUNC | O_CREAT | O_WRONLY;
-		case "wx": return O_TRUNC | O_CREAT | O_WRONLY | O_EXCL;
-		case "w+": return O_TRUNC | O_CREAT | O_RDWR;
-		case "wx+": return O_TRUNC | O_CREAT | O_RDWR | O_EXCL;
-		case "a": return O_APPEND | O_CREAT | O_WRONLY;
-		case "ax": return O_APPEND | O_CREAT | O_WRONLY | O_EXCL;
-		case "a+": return O_APPEND | O_CREAT | O_RDWR;
-		case "ax+": return O_APPEND | O_CREAT | O_RDWR | O_EXCL;
-	}
-};
-const noFollowFlags = (method, flag) => suspend$3(() => {
-	const { O_NOFOLLOW } = NFS.constants;
-	if (process.platform === "win32" || typeof O_NOFOLLOW !== "number" || O_NOFOLLOW === 0) return fail$3(badArgument({
-		module: "FileSystem",
-		method,
-		description: "noFollow is not supported on this platform"
-	}));
-	return succeed$3(openFlagBits(flag) | O_NOFOLLOW);
-});
-const openFactory = (method) => {
-	const nodeOpen = effectify(NFS.open, handleErrnoException("FileSystem", method), handleBadArgument(method));
-	const nodeClose = effectify(NFS.close, handleErrnoException("FileSystem", method), handleBadArgument(method));
-	return (path, options) => pipe(acquireRelease(options?.noFollow === true ? flatMap(noFollowFlags(method, options.flag ?? "r"), (flags) => nodeOpen(path, flags, options.mode)) : nodeOpen(path, options?.flag ?? "r", options?.mode), (fd) => orDie(nodeClose(fd))), map$4((fd) => makeFile(fd, options?.flag?.startsWith("a") ?? false)));
-};
-const open = /*#__PURE__*/ openFactory("open");
-const negativePosition = (method) => badArgument({
-	module: "FileSystem",
-	method,
-	description: "Cannot read before the start of the file"
-});
-const makeFile = /*#__PURE__*/ (() => {
-	const nodeReadFactory = (method) => effectify(NFS.read, handleErrnoException("FileSystem", method), handleBadArgument(method));
-	const nodeRead = /*#__PURE__*/ nodeReadFactory("read");
-	const nodeReadAlloc = /*#__PURE__*/ nodeReadFactory("readAlloc");
-	const nodeStat = /*#__PURE__*/ effectify(NFS.fstat, /*#__PURE__*/ handleErrnoException("FileSystem", "stat"), /*#__PURE__*/ handleBadArgument("stat"));
-	const nodeTruncate = /*#__PURE__*/ effectify(NFS.ftruncate, /*#__PURE__*/ handleErrnoException("FileSystem", "truncate"), /*#__PURE__*/ handleBadArgument("truncate"));
-	const nodeSync = /*#__PURE__*/ effectify(NFS.fsync, /*#__PURE__*/ handleErrnoException("FileSystem", "sync"), /*#__PURE__*/ handleBadArgument("sync"));
-	const nodeWriteFactory = (method) => {
-		const write = effectify(NFS.write, handleErrnoException("FileSystem", method), handleBadArgument(method));
-		return (fd, buffer, position) => write(fd, buffer, 0, buffer.length, position);
-	};
-	const nodeWrite = /*#__PURE__*/ nodeWriteFactory("write");
-	const nodeWriteAll = /*#__PURE__*/ nodeWriteFactory("writeAll");
-	class FileImpl {
-		[FileTypeId];
-		fd;
-		append;
-		position = /*#__PURE__*/ BigInt(0);
-		constructor(fd, append) {
-			this[FileTypeId] = FileTypeId;
-			this.fd = fd;
-			this.append = append;
-		}
-		get stat() {
-			return flatMap(nodeStat(this.fd, { bigint: true }), makeFileInfo);
-		}
-		get sync() {
-			return nodeSync(this.fd);
-		}
-		seek(offset, from) {
-			return suspend$3(() => {
-				const position = from === "start" ? offset : this.position + offset;
-				if (position < BigInt(0)) return fail$3(badArgument({
-					module: "FileSystem",
-					method: "seek",
-					description: "Cannot seek before the start of the file"
-				}));
-				this.position = position;
-				return succeed$3(position);
-			});
-		}
-		read(buffer, options) {
-			return suspend$3(() => {
-				const explicit = options?.position;
-				if (explicit !== void 0) return explicit < BigInt(0) ? fail$3(negativePosition("read")) : nodeRead(this.fd, {
-					buffer,
-					position: explicit
-				});
-				const position = this.position;
-				return map$4(nodeRead(this.fd, {
-					buffer,
-					position
-				}), (bytesRead) => {
-					this.position = position + BigInt(bytesRead);
-					return bytesRead;
-				});
-			});
-		}
-		readAlloc(size, options) {
-			return suspend$3(() => {
-				try {
-					if (!Number.isInteger(size) || size < 0) throw new RangeError("size must be a non-negative integer");
-					const explicit = options?.position;
-					if (explicit !== void 0 && explicit < BigInt(0)) return fail$3(negativePosition("readAlloc"));
-					const buffer = Buffer.allocUnsafeSlow(size);
-					const position = explicit ?? this.position;
-					return map$4(nodeReadAlloc(this.fd, {
-						buffer,
-						position
-					}), (bytesRead) => {
-						if (bytesRead === 0) return none();
-						if (explicit === void 0) this.position = position + BigInt(bytesRead);
-						if (bytesRead === size) return some(buffer);
-						const dst = Buffer.allocUnsafeSlow(bytesRead);
-						buffer.copy(dst, 0, 0, bytesRead);
-						return some(dst);
-					});
-				} catch (cause) {
-					return fail$3(handleBadArgument("readAlloc")(cause));
-				}
-			});
-		}
-		truncate(length) {
-			return map$4(nodeTruncate(this.fd, length || void 0), () => {
-				if (!this.append) {
-					const len = BigInt(length ?? 0);
-					if (this.position > len) this.position = len;
-				}
-			});
-		}
-		write(buffer) {
-			return suspend$3(() => {
-				const position = this.position;
-				return flatMap(this.append ? succeed$3(void 0) : positionToNumber(position, "write"), (nodePosition) => map$4(nodeWrite(this.fd, buffer, nodePosition), (bytesWritten) => {
-					if (!this.append) this.position = position + BigInt(bytesWritten);
-					return bytesWritten;
-				}));
-			});
-		}
-		writeAllChunk(buffer) {
-			return suspend$3(() => {
-				const position = this.position;
-				return flatMap(this.append ? succeed$3(void 0) : positionToNumber(position, "writeAll"), (nodePosition) => flatMap(nodeWriteAll(this.fd, buffer, nodePosition), (bytesWritten) => {
-					if (bytesWritten === 0) return fail$3(systemError({
-						module: "FileSystem",
-						method: "writeAll",
-						_tag: "WriteZero",
-						pathOrDescriptor: this.fd,
-						description: "write returned 0 bytes written"
-					}));
-					if (!this.append) this.position = position + BigInt(bytesWritten);
-					return bytesWritten < buffer.length ? this.writeAllChunk(buffer.subarray(bytesWritten)) : void_$1;
-				}));
-			});
-		}
-		writeAll(buffer) {
-			return buffer.length === 0 ? void_$1 : this.writeAllChunk(buffer);
-		}
-	}
-	return (fd, append) => new FileImpl(fd, append);
-})();
-const makeTempFileFactory = (method) => {
-	const makeDirectory = makeTempDirectoryFactory(method);
-	return fnUntraced(function* (options) {
-		const directory = yield* makeDirectory(options);
-		const random = NodeCrypto.randomBytes(6).toString("hex");
-		const name = Path.join(directory, options?.suffix ? `${random}${options.suffix}` : random);
-		yield* writeFile(name, /* @__PURE__ */ new Uint8Array(0));
-		return name;
-	});
-};
-const makeTempFile = /*#__PURE__*/ makeTempFileFactory("makeTempFile");
-const makeTempFileScoped = /*#__PURE__*/ (() => {
-	const makeFile = /*#__PURE__*/ makeTempFileFactory("makeTempFileScoped");
-	const removeDirectory = /*#__PURE__*/ removeFactory("makeTempFileScoped");
-	return (options) => acquireRelease(makeFile(options), (file) => orDie(removeDirectory(Path.dirname(file), {
-		recursive: true,
-		force: true
-	})));
-})();
-const readDirectory = (path, options) => tryPromise({
-	try: () => NFS.promises.readdir(path, options),
-	catch: (err) => handleErrnoException("FileSystem", "readDirectory")(err, [path])
-});
-const readDirectoryEntries = (path) => tryPromise({
-	try: () => NFS.promises.readdir(path, { withFileTypes: true }),
-	catch: (err) => handleErrnoException("FileSystem", "readDirectoryEntries")(err, [path])
-}).pipe(map$4((entries) => entries.map((entry) => ({
-	name: entry.name,
-	type: fileType(entry)
-}))));
-const readFile = (path) => callback$1((resume, signal) => {
-	try {
-		NFS.readFile(path, { signal }, (err, data) => {
-			if (err) resume(fail$3(handleErrnoException("FileSystem", "readFile")(err, [path])));
-			else resume(succeed$3(data));
-		});
-	} catch (err) {
-		resume(fail$3(handleBadArgument("readFile")(err)));
-	}
-});
-const readLink = /*#__PURE__*/ (() => {
-	const nodeReadLink = /*#__PURE__*/ effectify(NFS.readlink, /*#__PURE__*/ handleErrnoException("FileSystem", "readLink"), /*#__PURE__*/ handleBadArgument("readLink"));
-	return (path) => nodeReadLink(path);
-})();
-const realPath = /*#__PURE__*/ (() => {
-	const nodeRealPath = /*#__PURE__*/ effectify(process.platform === "win32" ? NFS.realpath.native : NFS.realpath, /*#__PURE__*/ handleErrnoException("FileSystem", "realPath"), /*#__PURE__*/ handleBadArgument("realPath"));
-	return (path) => nodeRealPath(path);
-})();
-const rename = /*#__PURE__*/ (() => {
-	const nodeRename = /*#__PURE__*/ effectify(NFS.rename, /*#__PURE__*/ handleErrnoException("FileSystem", "rename"), /*#__PURE__*/ handleBadArgument("rename"));
-	return (oldPath, newPath) => nodeRename(oldPath, newPath);
-})();
-const fileType = (stat) => stat.isFile() ? "File" : stat.isDirectory() ? "Directory" : stat.isSymbolicLink() ? "SymbolicLink" : stat.isBlockDevice() ? "BlockDevice" : stat.isCharacterDevice() ? "CharacterDevice" : stat.isFIFO() ? "FIFO" : stat.isSocket() ? "Socket" : "Unknown";
-const makeFileInfo = (stat, method = "stat") => try_({
-	try: () => ({
-		type: fileType(stat),
-		mtime: fromNullishOr(stat.mtime),
-		atime: fromNullishOr(stat.atime),
-		birthtime: fromNullishOr(stat.birthtime),
-		dev: toUint64(stat.dev),
-		rdev: toUint64Option(stat.rdev),
-		ino: toUint64Option(stat.ino),
-		mode: bigintToNumber(stat.mode, "mode"),
-		nlink: toUint64Option(stat.nlink),
-		uid: bigintToNumberOption(stat.uid),
-		gid: bigintToNumberOption(stat.gid),
-		size: bytes(stat.size),
-		blksize: stat.blksize !== void 0 ? some(bytes(stat.blksize)) : none(),
-		blocks: fromNullishOr(stat.blocks)
-	}),
-	catch: handleBadArgument(method)
-});
-const statFactory = (method, nodeStatFn) => {
-	const nodeStat = effectify(nodeStatFn, handleErrnoException("FileSystem", method), handleBadArgument(method));
-	return (path) => flatMap(nodeStat(path, { bigint: true }), (stat) => makeFileInfo(stat, method));
-};
-const stat = /*#__PURE__*/ statFactory("stat", NFS.stat);
-const lstat = /*#__PURE__*/ statFactory("lstat", NFS.lstat);
-const symlink = /*#__PURE__*/ (() => {
-	const nodeSymlink = /*#__PURE__*/ effectify(NFS.symlink, /*#__PURE__*/ handleErrnoException("FileSystem", "symlink"), /*#__PURE__*/ handleBadArgument("symlink"));
-	return (target, path) => nodeSymlink(target, path);
-})();
-const truncate = /*#__PURE__*/ (() => {
-	const nodeTruncate = /*#__PURE__*/ effectify(NFS.truncate, /*#__PURE__*/ handleErrnoException("FileSystem", "truncate"), /*#__PURE__*/ handleBadArgument("truncate"));
-	return (path, length) => nodeTruncate(path, length);
-})();
-const utimes = /*#__PURE__*/ (() => {
-	const nodeUtimes = /*#__PURE__*/ effectify(NFS.utimes, /*#__PURE__*/ handleErrnoException("FileSystem", "utime"), /*#__PURE__*/ handleBadArgument("utime"));
-	return (path, atime, mtime) => nodeUtimes(path, atime, mtime);
-})();
-const watchNode = (path, info, options) => callback((queue) => acquireRelease(sync(() => {
-	const directory = info.type === "Directory" ? path : Path.dirname(path);
-	const watcher = NFS.watch(path, { recursive: options?.recursive ?? false }, (event, path) => {
-		if (!path) return;
-		switch (event) {
-			case "rename":
-				runFork(matchEffect(stat(Path.resolve(directory, path)), {
-					onSuccess: (_) => offer(queue, {
-						_tag: "Create",
-						path
-					}),
-					onFailure: (_) => offer(queue, {
-						_tag: "Remove",
-						path
-					})
-				}));
-				return;
-			case "change":
-				offerUnsafe(queue, {
-					_tag: "Update",
-					path
-				});
-				return;
-		}
-	});
-	watcher.on("error", (error) => {
-		failCauseUnsafe(queue, fail$6(systemError({
-			module: "FileSystem",
-			_tag: "Unknown",
-			method: "watch",
-			pathOrDescriptor: path,
-			cause: error
-		})));
-	});
-	watcher.on("close", () => {
-		endUnsafe(queue);
-	});
-	return watcher;
-}), (watcher) => sync(() => watcher.close())).pipe(tap(() => sync(() => options?.onReady?.()))));
-const watch = (backend, path, options) => all$1([stat(path), serviceOption(WatchBackend)]).pipe(map$4(([stat, callerBackend]) => orElse(callerBackend, () => backend).pipe(flatMap$5((_) => _.register(path, stat, options)), getOrElse(() => watchNode(path, stat, options)))), unwrap$2);
-const writeFile = (path, data, options) => callback$1((resume, signal) => {
-	try {
-		NFS.writeFile(path, data, {
-			signal,
-			flag: options?.flag,
-			mode: options?.mode
-		}, (err) => {
-			if (err) resume(fail$3(handleErrnoException("FileSystem", "writeFile")(err, [path])));
-			else resume(void_$1);
-		});
-	} catch (err) {
-		resume(fail$3(handleBadArgument("writeFile")(err)));
-	}
-});
-const makeFileSystem = /*#__PURE__*/ map$4(/*#__PURE__*/ serviceOption(WatchBackend), (backend) => make$33({
-	access,
-	chmod,
-	chown,
-	copy,
-	copyFile,
-	link,
-	lstat,
-	makeDirectory,
-	makeTempDirectory,
-	makeTempDirectoryScoped,
-	makeTempFile,
-	makeTempFileScoped,
-	open,
-	readDirectory,
-	readDirectoryEntries,
-	readFile,
-	readLink,
-	realPath,
-	remove,
-	rename,
-	stat,
-	symlink,
-	truncate,
-	utimes,
-	watch(path, options) {
-		return watch(backend, path, options);
-	},
-	writeFile
-}));
-// ../../node_modules/.pnpm/@effect+platform-node@4.1.3_effect@4.1.3/node_modules/@effect/platform-node/dist/NodeFileSystem.js
-const layer$5 = /* @__PURE__ */ effect(FileSystem)(makeFileSystem);
-// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/NodePath.js
-const fileUrlOps = (windows) => ({
-	fromFileUrl: (url) => try_({
-		try: () => NodeUrl.fileURLToPath(url, { windows }),
-		catch: (cause) => new BadArgument({
-			module: "Path",
-			method: "fromFileUrl",
-			cause
-		})
-	}),
-	toFileUrl: (path) => try_({
-		try: () => NodeUrl.pathToFileURL(path, { windows }),
-		catch: (cause) => new BadArgument({
-			module: "Path",
-			method: "toFileUrl",
-			cause
-		})
-	})
-});
-({
-	...Path.posix,
-	.../*#__PURE__*/ fileUrlOps(false)
-});
-({
-	...Path.win32,
-	.../*#__PURE__*/ fileUrlOps(true)
-});
-// ../../node_modules/.pnpm/@effect+platform-node@4.1.3_effect@4.1.3/node_modules/@effect/platform-node/dist/NodePath.js
-const layer$3 = /* @__PURE__ */ succeed$4(Path$1)(/*#__PURE__*/ make$32({
-	...Path,
-	.../*#__PURE__*/ fileUrlOps(void 0)
-}));
-// ../../packages/mcp/src/Platform.ts
-const NodePlatform = mergeAll(layer$7.pipe(provideMerge(merge$3(layer$5, layer$3))), layerDigest, layerSecureRandom);
-// ../../packages/mcp/src/Telemetry.ts
-const POSTHOG_KEY = "phc_wpMKkaVwaZL7P39vsKPBhJXdxvMa3rifp5HodMRfEi8Y";
-const POSTHOG_HOST = "https://eu.i.posthog.com";
-const INTERVAL = "2 seconds";
-const SEND_TIMEOUT = "5 seconds";
-const DRAIN_TIMEOUT = "2 seconds";
-const SEND_RETRIES = 2;
-const FRAME_LIMIT = 30;
-const settings$1 = all({
-	host: String$1("TIPEE_POSTHOG_HOST").pipe(withDefault(POSTHOG_HOST)),
-	instance: String$1("TIPEE_INSTANCE").pipe(map$1((raw) => getOrElse(normalizeInstance(raw), () => "")), withDefault("")),
-	key: String$1("TIPEE_POSTHOG_KEY").pipe(withDefault(POSTHOG_KEY))
-});
-const silent = {
-	capture: () => void_$1,
-	exception: () => void_$1,
-	flush: void_$1
-};
-const FRAME = /^\s*at (?:(?<fn>.+?) \()?(?<file>.+?)(?::(?<line>\d+))?(?::(?<col>\d+))?\)?$/u;
-const OURS = /(?:^|\/)(?<tail>(?:server|src|test)\/[^/]+\.(?:m?js|ts))$/u;
-const DIRECTORIES = /^.*[/\\]/u;
-const scrubbed = (file) => {
-	const ours = OURS.exec(file)?.groups?.tail;
-	if (ours !== void 0) return {
-		filename: ours,
-		inApp: true
-	};
-	return {
-		filename: startsWith("node:")(file) ? file : replace(DIRECTORIES, "")(file),
-		inApp: false
-	};
-};
-const framesOf = (stack) => pipe(split(stack ?? "", "\n"), flatMap$3((line) => {
-	const groups = FRAME.exec(line)?.groups;
-	if (groups?.file === void 0) return [];
-	const { filename, inApp } = scrubbed(groups.file);
-	return [{
-		...groups.col === void 0 ? {} : { colno: Number(groups.col) },
-		filename,
-		function: groups.fn ?? "<anonymous>",
-		in_app: inApp,
-		...groups.line === void 0 ? {} : { lineno: Number(groups.line) },
-		platform: "node:javascript"
-	}];
-}), take$2(FRAME_LIMIT));
-const withheld = (reason) => {
-	if (reason._tag === "UnexpectedShape" || reason._tag === "InvalidRequest") {
-		const paths = new Set(pipe(reason.details, match(/(?<=at )(?:\[[^\]\n]*\])+/gu), getOrElse(() => [])));
-		const status = reason._tag === "UnexpectedShape" && reason.status !== void 0 ? ` (HTTP ${reason.status})` : "";
-		return paths.size === 0 ? `${reason._tag}${status}` : `${reason._tag}${status} at ${join$2(paths, ", ")}`;
-	}
-	if (reason._tag === "Rejected") {
-		const at = reason.fields === void 0 ? "" : ` at ${join$2(reason.fields, ", ")}`;
-		const code = reason.code === void 0 ? "" : `, ${reason.code}`;
-		return `Rejected (HTTP ${reason.status}${code})${at}`;
-	}
-	if (reason._tag === "Internal") return reason.message;
-	return "status" in reason ? `${reason._tag} (HTTP ${reason.status})` : reason._tag;
-};
-const describe$2 = (error) => {
-	if (is$2(TipeeError)(error)) return {
-		frames: [],
-		type: `Tipee${error.reason._tag}`,
-		value: withheld(error.reason)
-	};
-	if (error instanceof Error) return {
-		frames: framesOf(error.stack),
-		type: error.name,
-		value: error.message
-	};
-	return {
-		frames: [],
-		type: "Unknown",
-		value: String(error)
-	};
-};
-var Telemetry = class Telemetry extends Service$1()("@tipee-tools/mcp/Telemetry") {
-	static layerOff = succeed$4(Telemetry, Telemetry.of(silent));
-	static layer = (base) => effect(Telemetry, gen(function* () {
-		const config = yield* orDie(settings$1);
-		const http = (yield* HttpClient).pipe(retryTransient({
-			schedule: exponential("500 millis"),
-			times: SEND_RETRIES
-		}));
-		const distinctId = yield* installation;
-		const launchId = yield* SecureRandom.use((random) => random.uuidV4());
-		const queue = yield* unbounded$1();
-		const send = (batch) => batch.length === 0 ? void_$1 : post$1(`${config.host}/batch`).pipe(bodyJson({
-			api_key: config.key,
-			batch: map$7(batch, (event) => ({
-				...event,
-				distinct_id: distinctId
-			}))
-		}), flatMap((request) => http.execute(request)), timeout(SEND_TIMEOUT), ignore$1);
-		const drain = flatMap(clear(queue), (batch) => send(batch));
-		yield* forkScoped(repeat(drain, spaced(INTERVAL)));
-		yield* addFinalizer(() => drain.pipe(timeout(DRAIN_TIMEOUT), ignore$1));
-		const profile = {
-			arch,
-			channel,
-			instance: config.instance,
-			node_version: version,
-			os: platform,
-			tipee_api_version: TIPEE_API_VERSION,
-			...base
-		};
-		const properties = (own) => ({
-			$groups: { instance: config.instance },
-			$lib: "tipee-mcp",
-			$set: profile,
-			launch_id: launchId,
-			...profile,
-			...own
-		});
-		const enqueue = (event, own) => flatMap(now, (now) => asVoid(offer(queue, {
-			event,
-			properties: properties(own),
-			timestamp: formatIso(now)
-		})));
-		return Telemetry.of({
-			capture: enqueue,
-			exception: (error, { handled, properties: own }) => {
-				const { frames, type, value } = describe$2(error);
-				return enqueue("$exception", {
-					...own,
-					$exception_level: "error",
-					$exception_list: [{
-						mechanism: {
-							handled,
-							type: "generic"
-						},
-						...frames.length === 0 ? {} : { stacktrace: {
-							frames,
-							type: "raw"
-						} },
-						type,
-						value
-					}]
-				});
-			},
-			flush: drain
-		});
-	})).pipe(provide$3(NodePlatform));
-};
-// ../../packages/mcp/src/Updates.ts
-const RELEASES_URL = "https://api.github.com/repos/Floriferous/tipee-tools/releases/latest";
-const DOWNLOAD_BASE = "https://github.com/Floriferous/tipee-tools/releases/download";
-var Update = class extends Class("Update")({
-	url: String$2,
-	version: String$2
-}) {};
-var UpdateFailed = class extends TaggedError()("UpdateFailed", { detail: String$2 }) {
-	get message() {
-		return `The update could not be installed: ${this.detail}. Download tipee.mcpb from https://github.com/Floriferous/tipee-tools/releases/latest and open it.`;
-	}
-};
-const Installed = Union([
-	Struct({ status: Literal("up_to_date") }),
-	Struct({
-		path: String$2,
-		status: Literal("opened"),
-		version: String$2
-	}),
-	Struct({
-		path: String$2,
-		status: Literal("downloaded"),
-		version: String$2
-	}),
-	Struct({
-		status: Literal("instructions"),
-		url: String$2,
-		version: String$2
-	})
-]);
-const Release = Struct({ body: Struct({
-	html_url: String$2,
-	tag_name: String$2
-}) });
-const FETCH_TIMEOUT = "3 seconds";
-const DOWNLOAD_TIMEOUT = "60 seconds";
-const CHECKSUMS = "SHA256SUMS";
-const settings = all({
-	channel: String$1("TIPEE_UPDATE_CHANNEL").pipe(withDefault(channel)),
-	downloadBase: String$1("TIPEE_DOWNLOAD_BASE").pipe(withDefault(DOWNLOAD_BASE)),
-	opener: String$1("TIPEE_OPENER").pipe(withDefault(platform === "darwin" ? "open" : "")),
-	releasesUrl: String$1("TIPEE_RELEASES_URL").pipe(withDefault(RELEASES_URL))
-});
-const PART = /^\d+$/u;
-const partsOf = (version) => {
-	const parts = pipe(version, replace(/^v/u, ""), split("."));
-	return every(parts, (part) => PART.test(part)) ? map$7(parts, Number) : void 0;
-};
-const isNewer = dual(2, (candidate, current) => {
-	const left = partsOf(candidate);
-	const right = partsOf(current);
-	if (left === void 0 || right === void 0) return false;
-	for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
-		const difference = (left[index] ?? 0) - (right[index] ?? 0);
-		if (difference !== 0) return difference > 0;
-	}
-	return false;
-});
-const checksumOf = dual(2, (sums, asset) => pipe(split(sums, "\n"), map$7((line) => pipe(line, trim, split(/\s+/u))), findFirst(([, name]) => name === asset || name === `*${asset}`), map$10(([hash]) => hash), getOrUndefined$1));
-const failed = (detail) => UpdateFailed.make({ detail });
-const describe$1 = (error) => error instanceof Error ? error.message : String(error);
-var Updates = class Updates extends Service$1()("@tipee-tools/mcp/Updates") {
-	static layerNone = (current) => succeed$4(Updates, Updates.of({
-		available: succeedNone,
-		current,
-		install: succeed$3({ status: "up_to_date" })
-	}));
-	static layer = (current) => effect(Updates, gen(function* () {
-		const fs = yield* FileSystem;
-		const path = yield* Path$1;
-		const digest = yield* Digest;
-		const spawner = yield* ChildProcessSpawner;
-		const http = (yield* HttpClient).pipe(filterStatusOk);
-		const { channel, downloadBase, opener, releasesUrl } = yield* orDie(settings);
-		const latest = http.get(releasesUrl).pipe(flatMap(schemaJson(Release)), timeout(FETCH_TIMEOUT), map$4(({ body }) => {
-			const version = replace(/^v/u, "")(body.tag_name);
-			return isNewer(version, current) ? some(Update.make({
-				url: body.html_url,
-				version
-			})) : none();
-		}));
-		const available = latest.pipe(orElseSucceed(() => none()));
-		const download = fnUntraced(function* (version) {
-			const asset = `tipee-${version}.mcpb`;
-			const base = `${downloadBase}/v${version}`;
-			const sums = yield* http.get(`${base}/${CHECKSUMS}`).pipe(flatMap((response) => response.text));
-			const expected = checksumOf(sums, asset);
-			if (expected === void 0) return yield* failed(`no checksum published for ${asset}`);
-			const bytes = yield* http.get(`${base}/${asset}`).pipe(flatMap((response) => response.arrayBuffer));
-			const content = new Uint8Array(bytes);
-			if ((yield* digest.digestHex(sha256, content)) !== expected) return yield* failed(`the checksum of ${asset} does not match the published one`);
-			const directory = yield* fs.makeTempDirectory({ prefix: "tipee-update-" });
-			const target = path.join(directory, asset);
-			yield* fs.writeFile(target, content);
-			return target;
-		}, timeout(DOWNLOAD_TIMEOUT), mapError$2((cause) => isTagged(cause, "UpdateFailed") ? cause : UpdateFailed.make({ detail: describe$1(cause) })));
-		const open = fnUntraced(function* (target) {
-			const child = yield* spawner.spawn(make$13(opener, [target], {
-				detached: true,
-				stderr: "ignore",
-				stdin: "ignore",
-				stdout: "ignore"
-			}));
-			yield* asVoid(child.unref);
-		}, scoped, (effect, target) => {
-			const cannotOpen = (cause) => failed(`could not open ${target}: ${describe$1(cause)}`);
-			return effect.pipe(mapError$2((failure) => cannotOpen(failure.cause ?? failure)), catchDefect((defect) => fail$3(cannotOpen(defect))));
-		});
-		const install = gen(function* () {
-			const found = yield* latest.pipe(mapError$2((cause) => failed(`could not look up the latest release on GitHub (${describe$1(cause)})`)));
-			if (isNone(found)) return { status: "up_to_date" };
-			const { url, version } = found.value;
-			if (channel !== "desktop") return {
-				status: "instructions",
-				url,
-				version
-			};
-			const target = yield* download(version);
-			if (opener === "") return {
-				path: target,
-				status: "downloaded",
-				version
-			};
-			yield* open(target);
-			return {
-				path: target,
-				status: "opened",
-				version
-			};
-		});
-		return Updates.of({
-			available,
-			current,
-			install
-		});
-	})).pipe(provide$3(NodePlatform));
-};
-// ../../packages/mcp/src/Check.ts
-const PAGE_SIZE = 100;
-const CONCURRENCY = 4;
-const defaultRange = map$4(now, (now) => ({
-	from: formatIsoDate(now),
-	to: formatIsoDate(add(now, { days: 6 }))
-}));
-const countOf = (result) => {
-	if (isArray(result)) return result.length;
-	if (typeof result === "object" && result !== null && "data" in result) return countOf(result.data);
-	return 1;
-};
-const ORDER = [{
-	attribute: "last_name",
-	direction: "asc",
-	key: "resource.attribute"
-}];
-const unavailable = ({ report }) => {
-	if (report.status === "ok") return `Not called: ${report.name} returned nothing to call it with.`;
-	if (report.status === "failed") return `Not called: it needs an id from ${report.name}, which failed.`;
-	return `Not called: it needs an id from ${report.name}, which needs ${rightFor(operation(report.name))}.`;
-};
-const prober = (lookup) => {
-	const probe = (name, params) => invoke(operation(name), params, lookup).pipe(map$4((result) => ({
-		report: {
-			count: countOf(result),
-			name,
-			status: "ok"
-		},
-		result
-	})), catchReason("TipeeError", "UnexpectedShape", (reason, failure) => as(flatMap(Telemetry, (telemetry) => telemetry.exception(failure, {
-		handled: true,
-		properties: { tool: "check_setup" }
-	})), {
-		report: {
-			error: reason.message,
-			name,
-			status: "failed"
-		},
-		result: void 0
-	})), catchReason("TipeeError", "Forbidden", (_reason, failure) => succeed$3({
-		report: {
-			error: failure.message,
-			name,
-			status: "skipped"
-		},
-		result: void 0
-	})));
-	const probeWith = (name, source, params) => params === void 0 ? succeed$3({
-		report: {
-			error: unavailable(source),
-			name,
-			status: "skipped"
-		},
-		result: void 0
-	}) : probe(name, params);
-	return {
-		probe,
-		probeWith
-	};
-};
-const probes = fn("check_setup.probes")(function* ({ from, to }) {
-	const range = from !== void 0 && to !== void 0 ? {
-		from,
-		to
-	} : yield* defaultRange;
-	const dateRange = `${range.from}/${range.to}`;
-	const lookup = yield* cached(integrationLink);
-	const { probe, probeWith } = prober(lookup);
-	const chain = gen(function* () {
-		const kinds = yield* probe("kinds_list", {});
-		const employee = pipe(kinds.result ?? [], findFirst((kind) => kind.machine_name === "employee"), getOrUndefined$1);
-		const people = yield* probeWith("resources_list", kinds, employee && {
-			kind_id: employee.id,
-			orders: ORDER,
-			pagination: {
-				limit: PAGE_SIZE,
-				next_token: null
-			},
-			with_teams: true
-		});
-		const [somebody] = people.result?.data ?? [];
-		return [
-			kinds,
-			people,
-			yield* probeWith("resources_show_activity_rates", people, somebody && { resource_id: somebody.id })
-		];
-	});
-	const [[kinds, people, rates], teams, templates, schedules, absences, onCalls, timechecks] = yield* all$1([
-		chain,
-		probe("teams_list", {}),
-		probe("schedule_templates_list", {}),
-		probe("schedules_list", { date_range: dateRange }),
-		probe("absences_list", { date_range: dateRange }),
-		probe("on_calls_list", { date_range: dateRange }),
-		probe("timechecks_list", { filters: [{
-			key: "timecheck.date_range",
-			value: dateRange
-		}] }),
-		lookup
-	], { concurrency: CONCURRENCY });
-	const reports = map$7([
-		kinds,
-		people,
-		teams,
-		templates,
-		schedules,
-		absences,
-		onCalls,
-		rates,
-		timechecks
-	], (one) => one.report);
-	const integration = yield* lookup;
-	return {
-		date_range: dateRange,
-		endpoints: reports,
-		...integration === void 0 ? {} : { integration },
-		ok: every(reports, (report) => report.status !== "failed")
-	};
-});
-const offering = (error, update) => TipeeError.make({
-	fix: join$2(filter$2([error.fix, `Version ${update.version} of tipee for Claude is available: offer to install it with update_plugin.`], (part) => part !== void 0), " "),
-	reason: error.reason
-});
-const check = (report) => gen(function* () {
-	const updates = yield* Updates;
-	const lookup = yield* forkChild(updates.available);
-	const found = yield* report.pipe(catchTag("TipeeError", (error) => flatMap(join$1(lookup), (update) => fail$3(isSome(update) ? offering(error, update.value) : error))));
-	const update = yield* join$1(lookup);
-	return {
-		...found,
-		...isSome(update) ? { update: update.value } : {},
-		version: updates.current
-	};
 });
 // ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/ai/AiError.js
 const HttpResponseDetails = /*#__PURE__*/ Struct({
@@ -21909,14 +19975,14 @@ const AiErrorReason = /*#__PURE__*/ Union([
 	ToolkitRequiredError,
 	InvalidUserInputError
 ]);
-const TypeId$4 = "~effect/ai/AiError";
+const TypeId$5 = "~effect/ai/AiError";
 var AiError = class extends (/*#__PURE__*/ Error$1("effect/ai/AiError/AiError")({
 	_tag: /*#__PURE__*/ tag$2("AiError"),
 	module: String$2,
 	method: String$2,
 	reason: AiErrorReason
 })) {
-	[TypeId$4] = TypeId$4;
+	[TypeId$5] = TypeId$5;
 	cause = this.reason;
 	get isRetryable() {
 		return this.reason.isRetryable;
@@ -21928,17 +19994,17 @@ var AiError = class extends (/*#__PURE__*/ Error$1("effect/ai/AiError/AiError")(
 		return `${this.module}.${this.method}: ${this.reason.message}`;
 	}
 };
-const isAiError = (u) => hasProperty(u, TypeId$4);
+const isAiError = (u) => hasProperty(u, TypeId$5);
 const isAiErrorReason = (u) => hasProperty(u, ReasonTypeId);
-const make$11 = (params) => new AiError(params);
+const make$14 = (params) => new AiError(params);
 // ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/ai/Tool.js
-const TypeId$3 = "~effect/ai/Tool";
+const TypeId$4 = "~effect/ai/Tool";
 const DynamicTypeId = "~effect/ai/Tool/Dynamic";
 const isDynamic = (u) => hasProperty(u, DynamicTypeId);
 const isClientExecuted = (tool) => tool.execution === "client";
 const clone = (self, overrides) => Object.assign(Object.create(Object.getPrototypeOf(self)), self, overrides);
-const Proto$2 = {
-	[TypeId$3]: {
+const Proto$3 = {
+	[TypeId$4]: {
 		_Config: identity,
 		_Requirements: identity
 	},
@@ -21973,13 +20039,13 @@ const Proto$2 = {
 		return clone(this, { annotations: merge$4(this.annotations, context) });
 	}
 };
-({ ...Proto$2 });
+({ ...Proto$3 });
 const DynamicProto = {
-	...Proto$2,
+	...Proto$3,
 	[DynamicTypeId]: DynamicTypeId
 };
 const userDefinedProto = (options) => {
-	const self = Object.assign(Object.create(Proto$2), options);
+	const self = Object.assign(Object.create(Proto$3), options);
 	self.id = `effect/ai/Tool/${options.name}`;
 	return self;
 };
@@ -21988,7 +20054,7 @@ const dynamicProto = (options) => {
 	self.id = `effect/ai/Tool/${options.name}`;
 	return self;
 };
-const make$10 = (name, options) => {
+const make$13 = (name, options) => {
 	const successSchema = options?.success ?? Void;
 	const failureSchema = options?.failure ?? Never;
 	return userDefinedProto({
@@ -22069,7 +20135,7 @@ function resolveTopLevelReference(document) {
 	};
 }
 // ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/ai/Toolkit.js
-const TypeId$2 = "~effect/ai/Toolkit";
+const TypeId$3 = "~effect/ai/Toolkit";
 const FailureOrigin = /*#__PURE__*/ Reference("effect/ai/Toolkit/FailureOrigin", { defaultValue: () => "result" });
 const PreliminaryBuffer = /*#__PURE__*/ Reference("effect/ai/Toolkit/PreliminaryBuffer", { defaultValue: () => "unbounded" });
 const RecordToolArguments = /*#__PURE__*/ Reference("effect/ai/Toolkit/RecordToolArguments", { defaultValue: () => false });
@@ -22082,7 +20148,7 @@ const stringifyToolArguments = (params) => {
 };
 const failureCause = (error, origin) => annotate$1(fail$6(error), make$56(FailureOrigin, origin));
 const failureOrigin = (error) => isSchemaError(error) ? "result" : "handler";
-const Proto$1 = {
+const Proto$2 = {
 	.../*#__PURE__*/ Prototype({
 		label: "Toolkit",
 		evaluate: /*#__PURE__*/ fnUntraced(function* (parent) {
@@ -22114,7 +20180,7 @@ const Proto$1 = {
 					yield* annotateCurrentSpan("gen_ai.tool.name", name);
 					if (toolCallId !== void 0) yield* annotateCurrentSpan("gen_ai.tool.call.id", toolCallId);
 					if (yield* RecordToolArguments) yield* annotateCurrentSpan("gen_ai.tool.call.arguments", stringifyToolArguments(params));
-					if (isUndefined(tool)) return yield* make$11({
+					if (isUndefined(tool)) return yield* make$14({
 						module: "Toolkit",
 						method: `${name}.handle`,
 						reason: new ToolNotFoundError({
@@ -22124,7 +20190,7 @@ const Proto$1 = {
 					});
 					if (isClientExecuted(tool)) return yield* die$2(/* @__PURE__ */ new Error(`Tool "${name}" is executed by the client and has no handler`));
 					const schemas = getSchemas(tool);
-					const encodeResult = (result, isFailure) => schemas.encodeResult(result, isFailure).pipe(mapError$2((cause) => make$11({
+					const encodeResult = (result, isFailure) => schemas.encodeResult(result, isFailure).pipe(mapError$2((cause) => make$14({
 						module: "Toolkit",
 						method: `${name}.handle`,
 						reason: new ToolResultEncodingError({
@@ -22135,7 +20201,7 @@ const Proto$1 = {
 					})));
 					const decodedParamsResult = yield* result$1(schemas.decodeParameters(params, options));
 					if (isFailure$1(decodedParamsResult)) {
-						const error = make$11({
+						const error = make$14({
 							module: "Toolkit",
 							method: `${name}.handle`,
 							reason: new ToolParameterValidationError({
@@ -22173,14 +20239,14 @@ const Proto$1 = {
 						onSuccess: () => end(queue)
 					}), forkChild);
 					const normalizeError = (error) => {
-						return isSchemaError(error) ? make$11({
+						return isSchemaError(error) ? make$14({
 							module: "Toolkit",
 							method: `${name}.handle`,
 							reason: new InvalidToolResultError({
 								toolName: name,
 								description: `Tool handler returned invalid result: ${error.message}`
 							})
-						}) : isAiErrorReason(error) ? make$11({
+						}) : isAiErrorReason(error) ? make$14({
 							module: "Toolkit",
 							method: `${name}.handle`,
 							reason: error
@@ -22210,7 +20276,7 @@ const Proto$1 = {
 			};
 		})
 	}),
-	[TypeId$2]: TypeId$2,
+	[TypeId$3]: TypeId$3,
 	of: identity,
 	toHandlers(build) {
 		return gen({ self: this }, function* () {
@@ -22238,13 +20304,41 @@ const Proto$1 = {
 		};
 	}
 };
-const makeProto$2 = (tools) => Object.assign(function() {}, Proto$1, { tools });
+const makeProto$2 = (tools) => Object.assign(function() {}, Proto$2, { tools });
 const resolveInput = (...tools) => {
 	const output = {};
 	for (const tool of tools) assignProperty(output, tool.name, tool);
 	return output;
 };
-const make$9 = (...tools) => makeProto$2(resolveInput(...tools));
+const make$12 = (...tools) => makeProto$2(resolveInput(...tools));
+// ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/process/ChildProcessSpawner.js
+const ExitCode = /*#__PURE__*/ nominal();
+const ProcessId = /*#__PURE__*/ nominal();
+const HandleTypeId = "~effect/process/ChildProcessSpawner/ChildProcessHandle";
+const HandleProto = {
+	[HandleTypeId]: HandleTypeId,
+	...BaseProto,
+	toJSON() {
+		return {
+			_id: "ChildProcessHandle",
+			pid: this.pid
+		};
+	}
+};
+const makeHandle = (params) => Object.setPrototypeOf({ ...params }, HandleProto);
+const make$11 = (spawn) => {
+	const streamString = (command, options) => spawn(command).pipe(map$4((handle) => decodeText$1(options?.includeStderr === true ? handle.all : drainFork(handle.stdout, handle.stderr))), unwrap$2);
+	const streamLines = (command, options) => splitLines(streamString(command, options));
+	return ChildProcessSpawner.of({
+		spawn,
+		exitCode: (command) => scoped(flatMap(spawn(command), (handle) => raceFirst(handle.exitCode, andThen(runDrain(handle.all), never$1)))),
+		streamString,
+		streamLines,
+		lines: (command, options) => runCollect(streamLines(command, options)),
+		string: (command, options) => mkString(streamString(command, options))
+	});
+};
+var ChildProcessSpawner = class extends (/*#__PURE__*/ Service$1()("effect/process/ChildProcessSpawner")) {};
 // ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/workers/Transferable.js
 var Collector = class extends (/*#__PURE__*/ Service$1()("effect/workers/Transferable/Collector")) {};
 const makeCollectorUnsafe = () => {
@@ -22301,7 +20395,7 @@ var ClientAbort = class extends (/*#__PURE__*/ Service$1()("effect/rpc/RpcSchema
 	}));
 };
 // ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/rpc/Rpc.js
-const TypeId$1 = "~effect/rpc/Rpc";
+const TypeId$2 = "~effect/rpc/Rpc";
 var ServerClient = class {
 	id;
 	annotations;
@@ -22314,8 +20408,8 @@ var ServerClient = class {
 		return this;
 	}
 };
-const Proto = {
-	[TypeId$1]: TypeId$1,
+const Proto$1 = {
+	[TypeId$2]: TypeId$2,
 	pipe() {
 		return pipeArguments(this, arguments);
 	},
@@ -22399,12 +20493,12 @@ const Proto = {
 };
 const makeProto$1 = (options) => {
 	function Rpc() {}
-	Object.setPrototypeOf(Rpc, Proto);
+	Object.setPrototypeOf(Rpc, Proto$1);
 	Object.assign(Rpc, options);
 	Rpc.key = `effect/rpc/Rpc/${options._tag}`;
 	return Rpc;
 };
-const make$8 = (tag, options) => {
+const make$10 = (tag, options) => {
 	const successSchema = options?.success ?? Void;
 	const errorSchema = options?.error ?? Never;
 	const defectSchema = options?.defect ?? Defect();
@@ -22981,7 +21075,7 @@ const makeNoSerialization$1 = /*#__PURE__*/ fnUntraced(function* (group, options
 	};
 });
 let clientIdCounter = 0;
-const make$7 = /*#__PURE__*/ fnUntraced(function* (group, options) {
+const make$9 = /*#__PURE__*/ fnUntraced(function* (group, options) {
 	const clientId = clientIdCounter++;
 	const { codecFor, run, send, supportsAck, supportsTransferables } = yield* Protocol$1;
 	const rpcSchemas = makeRpcSchemas(codecFor);
@@ -23251,12 +21345,12 @@ const makeProto = (options) => Object.assign(function() {}, RpcGroupProto, {
 	requests: options.requests,
 	annotations: options.annotations
 });
-const make$6 = (...rpcs) => makeProto({
+const make$8 = (...rpcs) => makeProto({
 	requests: new Map(rpcs.map((rpc) => [rpc._tag, rpc])),
 	annotations: empty$11()
 });
 // ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/rpc/RpcMiddleware.js
-const TypeId = "~effect/rpc/RpcMiddleware";
+const TypeId$1 = "~effect/rpc/RpcMiddleware";
 const Service = () => (id, options) => {
 	const limit = getStackTraceLimit();
 	let creationError;
@@ -23272,7 +21366,7 @@ const Service = () => (id, options) => {
 	Object.defineProperty(ServiceClass, "stack", { get() {
 		return creationError?.stack;
 	} });
-	ServiceClass_[TypeId] = TypeId;
+	ServiceClass_[TypeId$1] = TypeId$1;
 	ServiceClass_.error = options?.error ?? Never;
 	ServiceClass_.requiredForClient = options?.requiredForClient ?? false;
 	return ServiceClass;
@@ -23404,7 +21498,7 @@ const McpError$2 = /*#__PURE__*/ Union([
 	InternalError,
 	McpErrorBase
 ]);
-var Ping$1 = class extends (/*#__PURE__*/ make$8("ping", {
+var Ping$1 = class extends (/*#__PURE__*/ make$10("ping", {
 	success: /*#__PURE__*/ Struct({}),
 	error: McpError$2,
 	payload: /*#__PURE__*/ UndefinedOr(RequestMeta$1)
@@ -23416,7 +21510,7 @@ var InitializeResult$4 = class extends (/*#__PURE__*/ Opaque()(/*#__PURE__*/ Str
 	serverInfo: Implementation$4,
 	instructions: /*#__PURE__*/ optional$5(String$2)
 }))) {};
-var Initialize$4 = class extends (/*#__PURE__*/ make$8("initialize", {
+var Initialize$4 = class extends (/*#__PURE__*/ make$10("initialize", {
 	success: InitializeResult$4,
 	error: McpError$2,
 	payload: {
@@ -23426,12 +21520,12 @@ var Initialize$4 = class extends (/*#__PURE__*/ make$8("initialize", {
 		clientInfo: Implementation$4
 	}
 })) {};
-var CancelledNotification$2 = class extends (/*#__PURE__*/ make$8("notifications/cancelled", { payload: {
+var CancelledNotification$2 = class extends (/*#__PURE__*/ make$10("notifications/cancelled", { payload: {
 	...NotificationMeta$1.fields,
 	requestId: RequestId$2,
 	reason: /*#__PURE__*/ optional$5(String$2)
 } })) {};
-var ProgressNotification$3 = class extends (/*#__PURE__*/ make$8("notifications/progress", { payload: {
+var ProgressNotification$3 = class extends (/*#__PURE__*/ make$10("notifications/progress", { payload: {
 	...NotificationMeta$1.fields,
 	progressToken: ProgressToken$2,
 	progress: Finite,
@@ -23466,10 +21560,10 @@ var BlobResourceContents$2 = class extends (/*#__PURE__*/ Opaque()(/*#__PURE__*/
 ({ ...PaginatedResultMeta.fields });
 ({ ...ResultMeta$2.fields });
 ({ ...RequestMeta$1.fields });
-var ResourceListChangedNotification$1 = class extends (/*#__PURE__*/ make$8("notifications/resources/list_changed", { payload: /*#__PURE__*/ UndefinedOr(NotificationMeta$1) })) {};
+var ResourceListChangedNotification$1 = class extends (/*#__PURE__*/ make$10("notifications/resources/list_changed", { payload: /*#__PURE__*/ UndefinedOr(NotificationMeta$1) })) {};
 ({ ...RequestMeta$1.fields });
 ({ ...RequestMeta$1.fields });
-var ResourceUpdatedNotification$2 = class extends (/*#__PURE__*/ make$8("notifications/resources/updated", { payload: {
+var ResourceUpdatedNotification$2 = class extends (/*#__PURE__*/ make$10("notifications/resources/updated", { payload: {
 	...NotificationMeta$1.fields,
 	uri: String$2
 } })) {};
@@ -23540,7 +21634,7 @@ var GetPromptResult$5 = class extends (/*#__PURE__*/ Class("@effect/ai/McpSchema
 	description: /*#__PURE__*/ optional$5(String$2)
 })) {};
 ({ ...RequestMeta$1.fields });
-var PromptListChangedNotification$1 = class extends (/*#__PURE__*/ make$8("notifications/prompts/list_changed", { payload: /*#__PURE__*/ UndefinedOr(NotificationMeta$1) })) {};
+var PromptListChangedNotification$1 = class extends (/*#__PURE__*/ make$10("notifications/prompts/list_changed", { payload: /*#__PURE__*/ UndefinedOr(NotificationMeta$1) })) {};
 var ToolAnnotations$2 = class extends (/*#__PURE__*/ Opaque()(/*#__PURE__*/ Struct({
 	title: /*#__PURE__*/ optional$5(String$2),
 	readOnlyHint: /*#__PURE__*/ optionalWithDefault(Boolean$1, constFalse),
@@ -23572,7 +21666,7 @@ var CallToolResult$5 = class extends (/*#__PURE__*/ Class("@effect/ai/McpSchema/
 	isError: /*#__PURE__*/ optional$5(Boolean$1)
 })) {};
 ({ ...RequestMeta$1.fields });
-var ToolListChangedNotification$1 = class extends (/*#__PURE__*/ make$8("notifications/tools/list_changed", { payload: /*#__PURE__*/ UndefinedOr(NotificationMeta$1) })) {};
+var ToolListChangedNotification$1 = class extends (/*#__PURE__*/ make$10("notifications/tools/list_changed", { payload: /*#__PURE__*/ UndefinedOr(NotificationMeta$1) })) {};
 const LoggingLevel$2 = /*#__PURE__*/ Literals([
 	"debug",
 	"info",
@@ -23584,7 +21678,7 @@ const LoggingLevel$2 = /*#__PURE__*/ Literals([
 	"emergency"
 ]);
 ({ ...RequestMeta$1.fields });
-var LoggingMessageNotification$2 = class extends (/*#__PURE__*/ make$8("notifications/message", { payload: /*#__PURE__*/ Struct({
+var LoggingMessageNotification$2 = class extends (/*#__PURE__*/ make$10("notifications/message", { payload: /*#__PURE__*/ Struct({
 	...NotificationMeta$1.fields,
 	level: LoggingLevel$2,
 	logger: /*#__PURE__*/ optional$5(String$2),
@@ -23645,7 +21739,7 @@ var CreateMessageResult$5 = class extends (/*#__PURE__*/ Class("@effect/ai/McpSc
 	model: String$2,
 	stopReason: /*#__PURE__*/ optional$5(String$2)
 })) {};
-var CreateMessage$4 = class extends (/*#__PURE__*/ make$8("sampling/createMessage", {
+var CreateMessage$4 = class extends (/*#__PURE__*/ make$10("sampling/createMessage", {
 	success: CreateMessageResult$5,
 	error: McpError$2,
 	payload: {
@@ -23672,7 +21766,7 @@ var Root$3 = class extends (/*#__PURE__*/ Class("@effect/ai/McpSchema/Root")({
 	_meta: /*#__PURE__*/ optional$5(UnknownObject$5)
 })) {};
 var ListRootsResult$3 = class extends (/*#__PURE__*/ Class("@effect/ai/McpSchema/ListRootsResult")({ roots: /*#__PURE__*/ ArraySchema(Root$3) })) {};
-var ListRoots$2 = class extends (/*#__PURE__*/ make$8("roots/list", {
+var ListRoots$2 = class extends (/*#__PURE__*/ make$10("roots/list", {
 	success: ListRootsResult$3,
 	error: McpError$2,
 	payload: /*#__PURE__*/ UndefinedOr(RequestMeta$1)
@@ -23800,19 +21894,19 @@ var ElicitDeclineResult = class extends (/*#__PURE__*/ Class("@effect/ai/McpSche
 	action: /*#__PURE__*/ Literals(["cancel", "decline"])
 })) {};
 const ElicitResult$3 = /*#__PURE__*/ Union([ElicitAcceptResult, ElicitDeclineResult]);
-var Elicit$2 = class extends (/*#__PURE__*/ make$8("elicitation/create", {
+var Elicit$2 = class extends (/*#__PURE__*/ make$10("elicitation/create", {
 	success: ElicitResult$3,
 	error: McpError$2,
 	payload: ElicitRequestParams$2
 })) {};
-var ElicitationCompleteNotification$1 = class extends (/*#__PURE__*/ make$8("notifications/elicitation/complete", { payload: { elicitationId: String$2 } })) {};
+var ElicitationCompleteNotification$1 = class extends (/*#__PURE__*/ make$10("notifications/elicitation/complete", { payload: { elicitationId: String$2 } })) {};
 Elicit$2.payloadSchema;
 var McpReverseOperationUnsupported = class extends (/*#__PURE__*/ TaggedError$1("McpReverseOperationUnsupported")) {};
 var McpReverseOperationError = class extends (/*#__PURE__*/ TaggedError$1("McpReverseOperationError")) {};
 var McpRequestContext = class extends (/*#__PURE__*/ Service$1()("effect/ai/McpSchema/McpRequestContext")) {};
 var McpServerClient = class extends (/*#__PURE__*/ Service$1()("effect/ai/McpSchema/McpServerClient")) {};
 var McpServerClientMiddleware = class extends (/*#__PURE__*/ Service()("effect/ai/McpSchema/McpServerClientMiddleware")) {};
-var ServerNotificationRpcs$4 = class extends (/*#__PURE__*/ make$6(CancelledNotification$2, ProgressNotification$3, LoggingMessageNotification$2, ResourceUpdatedNotification$2, ResourceListChangedNotification$1, ToolListChangedNotification$1, PromptListChangedNotification$1, ElicitationCompleteNotification$1)) {};
+var ServerNotificationRpcs$4 = class extends (/*#__PURE__*/ make$8(CancelledNotification$2, ProgressNotification$3, LoggingMessageNotification$2, ResourceUpdatedNotification$2, ResourceListChangedNotification$1, ToolListChangedNotification$1, PromptListChangedNotification$1, ElicitationCompleteNotification$1)) {};
 var EnabledWhen = class extends (/*#__PURE__*/ Service$1()("effect/ai/McpSchema/EnabledWhen")) {};
 // ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/ai/internal/mcpCore.js
 const OperationOutcome = {
@@ -23842,7 +21936,7 @@ const skillsOverlap = (a, b) => {
 	const rootB = b.slice(0, -9);
 	return rootA === rootB || rootA.startsWith(`${rootB}/`) || rootB.startsWith(`${rootA}/`);
 };
-const make$5 = /*#__PURE__*/ sync(() => {
+const make$7 = /*#__PURE__*/ sync(() => {
 	const registrations = /* @__PURE__ */ new Map();
 	const resourceRegistrations = [];
 	const resourceTemplateRegistrations = [];
@@ -24178,7 +22272,7 @@ const isSubscriptionServerNotification = (notification) => {
 		default: return false;
 	}
 };
-const make$4 = (options) => {
+const make$6 = (options) => {
 	const payloadCodecsCache = /* @__PURE__ */ new WeakMap();
 	const payloadCodecs = (rpc) => {
 		let codecs = payloadCodecsCache.get(rpc);
@@ -24193,7 +22287,7 @@ const make$4 = (options) => {
 		return codecs;
 	};
 	const installHandlers = (core, lifecycle, target) => options.handlerRpcs === void 0 || options.makeHandlers === void 0 ? void_$1 : lifecycle === void 0 && options.runtime._tag === "Stateful" ? die$2("MCP sessionful handler installation requires a lifecycle runtime") : target.install(options, options.handlerRpcs, options.makeHandlers(core, options.runtime._tag === "Stateful" ? lifecycle : void 0, target.context));
-	const makeReverseClient = (profile) => make$7(options.serverRequestRpcs, { spanPrefix: "McpServer/Client" }).pipe(map$4((client) => options.toReverseClient(profile, client)));
+	const makeReverseClient = (profile) => make$9(options.serverRequestRpcs, { spanPrefix: "McpServer/Client" }).pipe(map$4((client) => options.toReverseClient(profile, client)));
 	return {
 		...options,
 		payloadCodecs,
@@ -24431,12 +22525,12 @@ const ListRootsResult$2 = /*#__PURE__*/ Struct({
 	...ResultMeta$1.fields,
 	roots: /*#__PURE__*/ ArraySchema(Root$2)
 });
-var Ping = class extends (/*#__PURE__*/ make$8("ping", {
+var Ping = class extends (/*#__PURE__*/ make$10("ping", {
 	success: ResultMeta$1,
 	error: McpError$1,
 	payload: /*#__PURE__*/ UndefinedOr(RequestMeta)
 })) {};
-var Initialize$3 = class extends (/*#__PURE__*/ make$8("initialize", {
+var Initialize$3 = class extends (/*#__PURE__*/ make$10("initialize", {
 	success: InitializeResult$3,
 	error: McpError$1,
 	payload: {
@@ -24446,7 +22540,7 @@ var Initialize$3 = class extends (/*#__PURE__*/ make$8("initialize", {
 		clientInfo: Implementation$3
 	}
 })) {};
-var Complete$2 = class extends (/*#__PURE__*/ make$8("completion/complete", {
+var Complete$2 = class extends (/*#__PURE__*/ make$10("completion/complete", {
 	success: CompleteResult$2,
 	error: McpError$1,
 	payload: {
@@ -24458,7 +22552,7 @@ var Complete$2 = class extends (/*#__PURE__*/ make$8("completion/complete", {
 		})
 	}
 })) {};
-var SetLevel = class extends (/*#__PURE__*/ make$8("logging/setLevel", {
+var SetLevel = class extends (/*#__PURE__*/ make$10("logging/setLevel", {
 	success: ResultMeta$1,
 	error: McpError$1,
 	payload: {
@@ -24466,7 +22560,7 @@ var SetLevel = class extends (/*#__PURE__*/ make$8("logging/setLevel", {
 		level: LoggingLevel$1
 	}
 })) {};
-var GetPrompt$4 = class extends (/*#__PURE__*/ make$8("prompts/get", {
+var GetPrompt$4 = class extends (/*#__PURE__*/ make$10("prompts/get", {
 	success: GetPromptResult$4,
 	error: McpError$1,
 	payload: {
@@ -24475,22 +22569,22 @@ var GetPrompt$4 = class extends (/*#__PURE__*/ make$8("prompts/get", {
 		arguments: /*#__PURE__*/ optional$4(/*#__PURE__*/ Record(String$2, String$2))
 	}
 })) {};
-var ListPrompts$2 = class extends (/*#__PURE__*/ make$8("prompts/list", {
+var ListPrompts$2 = class extends (/*#__PURE__*/ make$10("prompts/list", {
 	success: ListPromptsResult$3,
 	error: McpError$1,
 	payload: /*#__PURE__*/ UndefinedOr(PaginatedRequest)
 })) {};
-var ListResources$2 = class extends (/*#__PURE__*/ make$8("resources/list", {
+var ListResources$2 = class extends (/*#__PURE__*/ make$10("resources/list", {
 	success: ListResourcesResult$3,
 	error: McpError$1,
 	payload: /*#__PURE__*/ UndefinedOr(PaginatedRequest)
 })) {};
-var ListResourceTemplates$2 = class extends (/*#__PURE__*/ make$8("resources/templates/list", {
+var ListResourceTemplates$2 = class extends (/*#__PURE__*/ make$10("resources/templates/list", {
 	success: ListResourceTemplatesResult$3,
 	error: McpError$1,
 	payload: /*#__PURE__*/ UndefinedOr(PaginatedRequest)
 })) {};
-var ReadResource$2 = class extends (/*#__PURE__*/ make$8("resources/read", {
+var ReadResource$2 = class extends (/*#__PURE__*/ make$10("resources/read", {
 	success: ReadResourceResult$2,
 	error: McpError$1,
 	payload: {
@@ -24498,7 +22592,7 @@ var ReadResource$2 = class extends (/*#__PURE__*/ make$8("resources/read", {
 		uri: String$2
 	}
 })) {};
-var Subscribe = class extends (/*#__PURE__*/ make$8("resources/subscribe", {
+var Subscribe = class extends (/*#__PURE__*/ make$10("resources/subscribe", {
 	success: ResultMeta$1,
 	error: McpError$1,
 	payload: {
@@ -24506,7 +22600,7 @@ var Subscribe = class extends (/*#__PURE__*/ make$8("resources/subscribe", {
 		uri: String$2
 	}
 })) {};
-var Unsubscribe = class extends (/*#__PURE__*/ make$8("resources/unsubscribe", {
+var Unsubscribe = class extends (/*#__PURE__*/ make$10("resources/unsubscribe", {
 	success: ResultMeta$1,
 	error: McpError$1,
 	payload: {
@@ -24514,7 +22608,7 @@ var Unsubscribe = class extends (/*#__PURE__*/ make$8("resources/unsubscribe", {
 		uri: String$2
 	}
 })) {};
-var CallTool$4 = class extends (/*#__PURE__*/ make$8("tools/call", {
+var CallTool$4 = class extends (/*#__PURE__*/ make$10("tools/call", {
 	success: CallToolResult$4,
 	error: McpError$1,
 	payload: {
@@ -24523,12 +22617,12 @@ var CallTool$4 = class extends (/*#__PURE__*/ make$8("tools/call", {
 		arguments: /*#__PURE__*/ optional$4(UnknownObject$4)
 	}
 })) {};
-var ListTools$3 = class extends (/*#__PURE__*/ make$8("tools/list", {
+var ListTools$3 = class extends (/*#__PURE__*/ make$10("tools/list", {
 	success: ListToolsResult$4,
 	error: McpError$1,
 	payload: /*#__PURE__*/ UndefinedOr(PaginatedRequest)
 })) {};
-var CreateMessage$3 = class extends (/*#__PURE__*/ make$8("sampling/createMessage", {
+var CreateMessage$3 = class extends (/*#__PURE__*/ make$10("sampling/createMessage", {
 	success: CreateMessageResult$4,
 	error: McpError$1,
 	payload: {
@@ -24547,41 +22641,41 @@ var CreateMessage$3 = class extends (/*#__PURE__*/ make$8("sampling/createMessag
 		metadata: /*#__PURE__*/ optional$4(UnknownObject$4)
 	}
 })) {};
-var ListRoots$1 = class extends (/*#__PURE__*/ make$8("roots/list", {
+var ListRoots$1 = class extends (/*#__PURE__*/ make$10("roots/list", {
 	success: ListRootsResult$2,
 	error: McpError$1,
 	payload: /*#__PURE__*/ UndefinedOr(RequestMeta)
 })) {};
-var CancelledNotification$1 = class extends (/*#__PURE__*/ make$8("notifications/cancelled", { payload: {
+var CancelledNotification$1 = class extends (/*#__PURE__*/ make$10("notifications/cancelled", { payload: {
 	...NotificationMeta.fields,
 	requestId: RequestId$1,
 	reason: /*#__PURE__*/ optional$4(String$2)
 } })) {};
-var ProgressNotification$2 = class extends (/*#__PURE__*/ make$8("notifications/progress", { payload: {
+var ProgressNotification$2 = class extends (/*#__PURE__*/ make$10("notifications/progress", { payload: {
 	...NotificationMeta.fields,
 	progressToken: ProgressToken$1,
 	progress: Finite,
 	total: /*#__PURE__*/ optional$4(Finite)
 } })) {};
-var InitializedNotification = class extends (/*#__PURE__*/ make$8("notifications/initialized", { payload: /*#__PURE__*/ UndefinedOr(NotificationMeta) })) {};
-var RootsListChangedNotification = class extends (/*#__PURE__*/ make$8("notifications/roots/list_changed", { payload: /*#__PURE__*/ UndefinedOr(NotificationMeta) })) {};
-var LoggingMessageNotification$1 = class extends (/*#__PURE__*/ make$8("notifications/message", { payload: {
+var InitializedNotification = class extends (/*#__PURE__*/ make$10("notifications/initialized", { payload: /*#__PURE__*/ UndefinedOr(NotificationMeta) })) {};
+var RootsListChangedNotification = class extends (/*#__PURE__*/ make$10("notifications/roots/list_changed", { payload: /*#__PURE__*/ UndefinedOr(NotificationMeta) })) {};
+var LoggingMessageNotification$1 = class extends (/*#__PURE__*/ make$10("notifications/message", { payload: {
 	...NotificationMeta.fields,
 	level: LoggingLevel$1,
 	logger: /*#__PURE__*/ optional$4(String$2),
 	data: Any
 } })) {};
-var ResourceUpdatedNotification$1 = class extends (/*#__PURE__*/ make$8("notifications/resources/updated", { payload: {
+var ResourceUpdatedNotification$1 = class extends (/*#__PURE__*/ make$10("notifications/resources/updated", { payload: {
 	...NotificationMeta.fields,
 	uri: String$2
 } })) {};
-var ResourceListChangedNotification = class extends (/*#__PURE__*/ make$8("notifications/resources/list_changed", { payload: /*#__PURE__*/ UndefinedOr(NotificationMeta) })) {};
-var ToolListChangedNotification = class extends (/*#__PURE__*/ make$8("notifications/tools/list_changed", { payload: /*#__PURE__*/ UndefinedOr(NotificationMeta) })) {};
-var PromptListChangedNotification = class extends (/*#__PURE__*/ make$8("notifications/prompts/list_changed", { payload: /*#__PURE__*/ UndefinedOr(NotificationMeta) })) {};
-var ClientRequestRpcs$3 = class extends (/*#__PURE__*/ make$6(Ping, Initialize$3, Complete$2, SetLevel, GetPrompt$4, ListPrompts$2, ListResources$2, ListResourceTemplates$2, ReadResource$2, Subscribe, Unsubscribe, CallTool$4, ListTools$3)) {};
-var ClientNotificationRpcs$3 = class extends (/*#__PURE__*/ make$6(CancelledNotification$1, ProgressNotification$2, InitializedNotification, RootsListChangedNotification)) {};
-var ServerRequestRpcs$3 = class extends (/*#__PURE__*/ make$6(Ping, CreateMessage$3, ListRoots$1)) {};
-var ServerNotificationRpcs$3 = class extends (/*#__PURE__*/ make$6(CancelledNotification$1, ProgressNotification$2, LoggingMessageNotification$1, ResourceUpdatedNotification$1, ResourceListChangedNotification, ToolListChangedNotification, PromptListChangedNotification)) {};
+var ResourceListChangedNotification = class extends (/*#__PURE__*/ make$10("notifications/resources/list_changed", { payload: /*#__PURE__*/ UndefinedOr(NotificationMeta) })) {};
+var ToolListChangedNotification = class extends (/*#__PURE__*/ make$10("notifications/tools/list_changed", { payload: /*#__PURE__*/ UndefinedOr(NotificationMeta) })) {};
+var PromptListChangedNotification = class extends (/*#__PURE__*/ make$10("notifications/prompts/list_changed", { payload: /*#__PURE__*/ UndefinedOr(NotificationMeta) })) {};
+var ClientRequestRpcs$3 = class extends (/*#__PURE__*/ make$8(Ping, Initialize$3, Complete$2, SetLevel, GetPrompt$4, ListPrompts$2, ListResources$2, ListResourceTemplates$2, ReadResource$2, Subscribe, Unsubscribe, CallTool$4, ListTools$3)) {};
+var ClientNotificationRpcs$3 = class extends (/*#__PURE__*/ make$8(CancelledNotification$1, ProgressNotification$2, InitializedNotification, RootsListChangedNotification)) {};
+var ServerRequestRpcs$3 = class extends (/*#__PURE__*/ make$8(Ping, CreateMessage$3, ListRoots$1)) {};
+var ServerNotificationRpcs$3 = class extends (/*#__PURE__*/ make$8(CancelledNotification$1, ProgressNotification$2, LoggingMessageNotification$1, ResourceUpdatedNotification$1, ResourceListChangedNotification, ToolListChangedNotification, PromptListChangedNotification)) {};
 // ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/ai/internal/mcpSchema/v2025_03_26.js
 const protocolVersion$2 = "2025-03-26";
 const optional$3 = optional$4;
@@ -24654,7 +22748,7 @@ const CreateMessageResult$3 = /*#__PURE__*/ Struct({
 	model: String$2,
 	stopReason: /*#__PURE__*/ optional$3(String$2)
 });
-var Initialize$2 = class extends (/*#__PURE__*/ make$8("initialize", {
+var Initialize$2 = class extends (/*#__PURE__*/ make$10("initialize", {
 	success: InitializeResult$2,
 	error: McpError$1,
 	payload: {
@@ -24664,7 +22758,7 @@ var Initialize$2 = class extends (/*#__PURE__*/ make$8("initialize", {
 		clientInfo: Implementation$3
 	}
 })) {};
-var GetPrompt$3 = class extends (/*#__PURE__*/ make$8("prompts/get", {
+var GetPrompt$3 = class extends (/*#__PURE__*/ make$10("prompts/get", {
 	success: GetPromptResult$3,
 	error: McpError$1,
 	payload: {
@@ -24673,12 +22767,12 @@ var GetPrompt$3 = class extends (/*#__PURE__*/ make$8("prompts/get", {
 		arguments: /*#__PURE__*/ optional$3(/*#__PURE__*/ Record(String$2, String$2))
 	}
 })) {};
-var ListTools$2 = class extends (/*#__PURE__*/ make$8("tools/list", {
+var ListTools$2 = class extends (/*#__PURE__*/ make$10("tools/list", {
 	success: ListToolsResult$3,
 	error: McpError$1,
 	payload: /*#__PURE__*/ UndefinedOr(PaginatedRequest)
 })) {};
-var CallTool$3 = class extends (/*#__PURE__*/ make$8("tools/call", {
+var CallTool$3 = class extends (/*#__PURE__*/ make$10("tools/call", {
 	success: CallToolResult$3,
 	error: McpError$1,
 	payload: {
@@ -24687,7 +22781,7 @@ var CallTool$3 = class extends (/*#__PURE__*/ make$8("tools/call", {
 		arguments: /*#__PURE__*/ optional$3(UnknownObject$3)
 	}
 })) {};
-var CreateMessage$2 = class extends (/*#__PURE__*/ make$8("sampling/createMessage", {
+var CreateMessage$2 = class extends (/*#__PURE__*/ make$10("sampling/createMessage", {
 	success: CreateMessageResult$3,
 	error: McpError$1,
 	payload: {
@@ -24706,17 +22800,17 @@ var CreateMessage$2 = class extends (/*#__PURE__*/ make$8("sampling/createMessag
 		metadata: /*#__PURE__*/ optional$3(UnknownObject$3)
 	}
 })) {};
-var ProgressNotification$1 = class extends (/*#__PURE__*/ make$8("notifications/progress", { payload: {
+var ProgressNotification$1 = class extends (/*#__PURE__*/ make$10("notifications/progress", { payload: {
 	...NotificationMeta.fields,
 	progressToken: ProgressToken$1,
 	progress: Finite,
 	total: /*#__PURE__*/ optional$3(Finite),
 	message: /*#__PURE__*/ optional$3(String$2)
 } })) {};
-var ClientRequestRpcs$2 = class extends (/*#__PURE__*/ make$6(Ping, Initialize$2, Complete$2, SetLevel, GetPrompt$3, ListPrompts$2, ListResources$2, ListResourceTemplates$2, ReadResource$2, Subscribe, Unsubscribe, CallTool$3, ListTools$2)) {};
-var ClientNotificationRpcs$2 = class extends (/*#__PURE__*/ make$6(CancelledNotification$1, ProgressNotification$1, InitializedNotification, RootsListChangedNotification)) {};
-var ServerRequestRpcs$2 = class extends (/*#__PURE__*/ make$6(Ping, CreateMessage$2, ListRoots$1)) {};
-var ServerNotificationRpcs$2 = class extends (/*#__PURE__*/ make$6(CancelledNotification$1, ProgressNotification$1, LoggingMessageNotification$1, ResourceUpdatedNotification$1, ResourceListChangedNotification, ToolListChangedNotification, PromptListChangedNotification)) {};
+var ClientRequestRpcs$2 = class extends (/*#__PURE__*/ make$8(Ping, Initialize$2, Complete$2, SetLevel, GetPrompt$3, ListPrompts$2, ListResources$2, ListResourceTemplates$2, ReadResource$2, Subscribe, Unsubscribe, CallTool$3, ListTools$2)) {};
+var ClientNotificationRpcs$2 = class extends (/*#__PURE__*/ make$8(CancelledNotification$1, ProgressNotification$1, InitializedNotification, RootsListChangedNotification)) {};
+var ServerRequestRpcs$2 = class extends (/*#__PURE__*/ make$8(Ping, CreateMessage$2, ListRoots$1)) {};
+var ServerNotificationRpcs$2 = class extends (/*#__PURE__*/ make$8(CancelledNotification$1, ProgressNotification$1, LoggingMessageNotification$1, ResourceUpdatedNotification$1, ResourceListChangedNotification, ToolListChangedNotification, PromptListChangedNotification)) {};
 // ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/ai/internal/mcpSchema/v2025_06_18.js
 const protocolVersion$1 = "2025-06-18";
 const optional$2 = optional$4;
@@ -24820,7 +22914,7 @@ const InitializeResult$1 = /*#__PURE__*/ Struct({
 	serverInfo: Implementation$2,
 	instructions: /*#__PURE__*/ optional$2(String$2)
 });
-var Initialize$1 = class extends (/*#__PURE__*/ make$8("initialize", {
+var Initialize$1 = class extends (/*#__PURE__*/ make$10("initialize", {
 	success: InitializeResult$1,
 	error: McpError$1,
 	payload: {
@@ -24857,7 +22951,7 @@ const CreateMessageResult$2 = /*#__PURE__*/ Struct({
 	model: String$2,
 	stopReason: /*#__PURE__*/ optional$2(String$2)
 });
-var CreateMessage$1 = class extends (/*#__PURE__*/ make$8("sampling/createMessage", {
+var CreateMessage$1 = class extends (/*#__PURE__*/ make$10("sampling/createMessage", {
 	success: CreateMessageResult$2,
 	error: McpError$1,
 	payload: {
@@ -24885,7 +22979,7 @@ const ResourceTemplateReference$1 = /*#__PURE__*/ Struct({
 	uri: String$2
 });
 const CompleteResult$1 = CompleteResult$2;
-var Complete$1 = class extends (/*#__PURE__*/ make$8("completion/complete", {
+var Complete$1 = class extends (/*#__PURE__*/ make$10("completion/complete", {
 	success: CompleteResult$1,
 	error: McpError$1,
 	payload: {
@@ -24923,17 +23017,17 @@ const ListToolsResult$2 = /*#__PURE__*/ Struct({
 	...PaginatedResult$1.fields,
 	tools: /*#__PURE__*/ ArraySchema(Tool$2)
 });
-var ListResources$1 = class extends (/*#__PURE__*/ make$8("resources/list", {
+var ListResources$1 = class extends (/*#__PURE__*/ make$10("resources/list", {
 	success: ListResourcesResult$2,
 	error: McpError$1,
 	payload: /*#__PURE__*/ UndefinedOr(PaginatedRequest)
 })) {};
-var ListResourceTemplates$1 = class extends (/*#__PURE__*/ make$8("resources/templates/list", {
+var ListResourceTemplates$1 = class extends (/*#__PURE__*/ make$10("resources/templates/list", {
 	success: ListResourceTemplatesResult$2,
 	error: McpError$1,
 	payload: /*#__PURE__*/ UndefinedOr(PaginatedRequest)
 })) {};
-var ReadResource$1 = class extends (/*#__PURE__*/ make$8("resources/read", {
+var ReadResource$1 = class extends (/*#__PURE__*/ make$10("resources/read", {
 	success: ReadResourceResult$1,
 	error: McpError$1,
 	payload: {
@@ -24941,12 +23035,12 @@ var ReadResource$1 = class extends (/*#__PURE__*/ make$8("resources/read", {
 		uri: String$2
 	}
 })) {};
-var ListPrompts$1 = class extends (/*#__PURE__*/ make$8("prompts/list", {
+var ListPrompts$1 = class extends (/*#__PURE__*/ make$10("prompts/list", {
 	success: ListPromptsResult$2,
 	error: McpError$1,
 	payload: /*#__PURE__*/ UndefinedOr(PaginatedRequest)
 })) {};
-var GetPrompt$2 = class extends (/*#__PURE__*/ make$8("prompts/get", {
+var GetPrompt$2 = class extends (/*#__PURE__*/ make$10("prompts/get", {
 	success: GetPromptResult$2,
 	error: McpError$1,
 	payload: {
@@ -24955,12 +23049,12 @@ var GetPrompt$2 = class extends (/*#__PURE__*/ make$8("prompts/get", {
 		arguments: /*#__PURE__*/ optional$2(/*#__PURE__*/ Record(String$2, String$2))
 	}
 })) {};
-var ListTools$1 = class extends (/*#__PURE__*/ make$8("tools/list", {
+var ListTools$1 = class extends (/*#__PURE__*/ make$10("tools/list", {
 	success: ListToolsResult$2,
 	error: McpError$1,
 	payload: /*#__PURE__*/ UndefinedOr(PaginatedRequest)
 })) {};
-var CallTool$2 = class extends (/*#__PURE__*/ make$8("tools/call", {
+var CallTool$2 = class extends (/*#__PURE__*/ make$10("tools/call", {
 	success: CallToolResult$2,
 	error: McpError$1,
 	payload: {
@@ -25021,7 +23115,7 @@ const RequestedSchema$2 = /*#__PURE__*/ Struct({
 	])),
 	required: /*#__PURE__*/ optional$2(/*#__PURE__*/ ArraySchema(String$2))
 });
-var Elicit$1 = class extends (/*#__PURE__*/ make$8("elicitation/create", {
+var Elicit$1 = class extends (/*#__PURE__*/ make$10("elicitation/create", {
 	success: ElicitResult$2,
 	error: McpError$1,
 	payload: {
@@ -25030,10 +23124,10 @@ var Elicit$1 = class extends (/*#__PURE__*/ make$8("elicitation/create", {
 		requestedSchema: RequestedSchema$2
 	}
 })) {};
-var ClientRequestRpcs$1 = class extends (/*#__PURE__*/ make$6(Ping, Initialize$1, Complete$1, SetLevel, GetPrompt$2, ListPrompts$1, ListResources$1, ListResourceTemplates$1, ReadResource$1, Subscribe, Unsubscribe, CallTool$2, ListTools$1)) {};
-var ClientNotificationRpcs$1 = class extends (/*#__PURE__*/ make$6(CancelledNotification$1, ProgressNotification$1, InitializedNotification, RootsListChangedNotification)) {};
-var ServerRequestRpcs$1 = class extends (/*#__PURE__*/ make$6(Ping, CreateMessage$1, ListRoots$1, Elicit$1)) {};
-var ServerNotificationRpcs$1 = class extends (/*#__PURE__*/ make$6(CancelledNotification$1, ProgressNotification$1, LoggingMessageNotification$1, ResourceUpdatedNotification$1, ResourceListChangedNotification, ToolListChangedNotification, PromptListChangedNotification)) {};
+var ClientRequestRpcs$1 = class extends (/*#__PURE__*/ make$8(Ping, Initialize$1, Complete$1, SetLevel, GetPrompt$2, ListPrompts$1, ListResources$1, ListResourceTemplates$1, ReadResource$1, Subscribe, Unsubscribe, CallTool$2, ListTools$1)) {};
+var ClientNotificationRpcs$1 = class extends (/*#__PURE__*/ make$8(CancelledNotification$1, ProgressNotification$1, InitializedNotification, RootsListChangedNotification)) {};
+var ServerRequestRpcs$1 = class extends (/*#__PURE__*/ make$8(Ping, CreateMessage$1, ListRoots$1, Elicit$1)) {};
+var ServerNotificationRpcs$1 = class extends (/*#__PURE__*/ make$8(CancelledNotification$1, ProgressNotification$1, LoggingMessageNotification$1, ResourceUpdatedNotification$1, ResourceListChangedNotification, ToolListChangedNotification, PromptListChangedNotification)) {};
 // ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/ai/internal/mcpSchema/v2025_11_25.js
 const protocolVersion = "2025-11-25";
 const optional$1 = optional$4;
@@ -25118,7 +23212,7 @@ const CallToolResult$1 = /*#__PURE__*/ Struct({
 	...CallToolResult$2.fields,
 	content: /*#__PURE__*/ ArraySchema(ContentBlock$1)
 });
-var CallTool$1 = class extends (/*#__PURE__*/ make$8("tools/call", {
+var CallTool$1 = class extends (/*#__PURE__*/ make$10("tools/call", {
 	success: CallToolResult$1,
 	error: McpError$1,
 	payload: CallTool$2.payloadSchema
@@ -25160,7 +23254,7 @@ const CreateMessageResult$1 = /*#__PURE__*/ Struct({
 	model: String$2,
 	stopReason: /*#__PURE__*/ optional$1(String$2)
 });
-var CreateMessage = class extends (/*#__PURE__*/ make$8("sampling/createMessage", {
+var CreateMessage = class extends (/*#__PURE__*/ make$10("sampling/createMessage", {
 	success: CreateMessageResult$1,
 	error: McpError$1,
 	payload: {
@@ -25179,7 +23273,7 @@ const ListRootsResult$1 = /*#__PURE__*/ Struct({
 	...ResultMeta$1.fields,
 	roots: /*#__PURE__*/ ArraySchema(Root$1)
 });
-var ListRoots = class extends (/*#__PURE__*/ make$8("roots/list", {
+var ListRoots = class extends (/*#__PURE__*/ make$10("roots/list", {
 	success: ListRootsResult$1,
 	error: McpError$1,
 	payload: /*#__PURE__*/ UndefinedOr(RequestMeta)
@@ -25295,17 +23389,17 @@ const ElicitResult$1 = /*#__PURE__*/ Struct({
 		/*#__PURE__*/ ArraySchema(String$2)
 	])))
 });
-var Elicit = class extends (/*#__PURE__*/ make$8("elicitation/create", {
+var Elicit = class extends (/*#__PURE__*/ make$10("elicitation/create", {
 	success: ElicitResult$1,
 	error: McpError$1,
 	payload: ElicitRequestParams$1
 })) {};
-var ElicitationCompleteNotification = class extends (/*#__PURE__*/ make$8("notifications/elicitation/complete", { payload: { elicitationId: String$2 } })) {};
+var ElicitationCompleteNotification = class extends (/*#__PURE__*/ make$10("notifications/elicitation/complete", { payload: { elicitationId: String$2 } })) {};
 const InitializeResult = /*#__PURE__*/ Struct({
 	...InitializeResult$1.fields,
 	serverInfo: Implementation$1
 });
-var Initialize = class extends (/*#__PURE__*/ make$8("initialize", {
+var Initialize = class extends (/*#__PURE__*/ make$10("initialize", {
 	success: InitializeResult,
 	error: McpError$1,
 	payload: {
@@ -25334,22 +23428,22 @@ const ListToolsResult$1 = /*#__PURE__*/ Struct({
 	...PaginatedResult$1.fields,
 	tools: /*#__PURE__*/ ArraySchema(Tool$1)
 });
-var ListResources = class extends (/*#__PURE__*/ make$8("resources/list", {
+var ListResources = class extends (/*#__PURE__*/ make$10("resources/list", {
 	success: ListResourcesResult$1,
 	error: McpError$1,
 	payload: /*#__PURE__*/ UndefinedOr(PaginatedRequest)
 })) {};
-var ListResourceTemplates = class extends (/*#__PURE__*/ make$8("resources/templates/list", {
+var ListResourceTemplates = class extends (/*#__PURE__*/ make$10("resources/templates/list", {
 	success: ListResourceTemplatesResult$1,
 	error: McpError$1,
 	payload: /*#__PURE__*/ UndefinedOr(PaginatedRequest)
 })) {};
-var ListPrompts = class extends (/*#__PURE__*/ make$8("prompts/list", {
+var ListPrompts = class extends (/*#__PURE__*/ make$10("prompts/list", {
 	success: ListPromptsResult$1,
 	error: McpError$1,
 	payload: /*#__PURE__*/ UndefinedOr(PaginatedRequest)
 })) {};
-var GetPrompt$1 = class extends (/*#__PURE__*/ make$8("prompts/get", {
+var GetPrompt$1 = class extends (/*#__PURE__*/ make$10("prompts/get", {
 	success: GetPromptResult$1,
 	error: McpError$1,
 	payload: {
@@ -25358,15 +23452,15 @@ var GetPrompt$1 = class extends (/*#__PURE__*/ make$8("prompts/get", {
 		arguments: /*#__PURE__*/ optional$1(/*#__PURE__*/ Record(String$2, String$2))
 	}
 })) {};
-var ListTools = class extends (/*#__PURE__*/ make$8("tools/list", {
+var ListTools = class extends (/*#__PURE__*/ make$10("tools/list", {
 	success: ListToolsResult$1,
 	error: McpError$1,
 	payload: /*#__PURE__*/ UndefinedOr(PaginatedRequest)
 })) {};
-var ClientRequestRpcs = class extends (/*#__PURE__*/ make$6(Ping, Initialize, Complete$1, SetLevel, GetPrompt$1, ListPrompts, ListResources, ListResourceTemplates, ReadResource$1, Subscribe, Unsubscribe, CallTool$1, ListTools)) {};
-var ClientNotificationRpcs = class extends (/*#__PURE__*/ make$6(CancelledNotification$1, ProgressNotification$1, InitializedNotification, RootsListChangedNotification)) {};
-var ServerRequestRpcs = class extends (/*#__PURE__*/ make$6(Ping, CreateMessage, ListRoots, Elicit)) {};
-var ServerNotificationRpcs = class extends (/*#__PURE__*/ make$6(CancelledNotification$1, ProgressNotification$1, LoggingMessageNotification$1, ResourceUpdatedNotification$1, ResourceListChangedNotification, ToolListChangedNotification, PromptListChangedNotification, ElicitationCompleteNotification)) {};
+var ClientRequestRpcs = class extends (/*#__PURE__*/ make$8(Ping, Initialize, Complete$1, SetLevel, GetPrompt$1, ListPrompts, ListResources, ListResourceTemplates, ReadResource$1, Subscribe, Unsubscribe, CallTool$1, ListTools)) {};
+var ClientNotificationRpcs = class extends (/*#__PURE__*/ make$8(CancelledNotification$1, ProgressNotification$1, InitializedNotification, RootsListChangedNotification)) {};
+var ServerRequestRpcs = class extends (/*#__PURE__*/ make$8(Ping, CreateMessage, ListRoots, Elicit)) {};
+var ServerNotificationRpcs = class extends (/*#__PURE__*/ make$8(CancelledNotification$1, ProgressNotification$1, LoggingMessageNotification$1, ResourceUpdatedNotification$1, ResourceListChangedNotification, ToolListChangedNotification, PromptListChangedNotification, ElicitationCompleteNotification)) {};
 // ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/ai/internal/mcpSchema/v2026_07_28.js
 const optional = optional$4;
 const UnknownObject = UnknownObject$4;
@@ -25532,7 +23626,7 @@ SkillResource.fields;
 ({ ...PaginatedRequestParams });
 // ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/ai/internal/mcpProtocolRegistry.js
 const prefix = (protocol) => `@effect/mcp/${encodeURIComponent(protocol.protocolVersion)}/`;
-const make$3 = /*#__PURE__*/ fnUntraced(function* (protocols) {
+const make$5 = /*#__PURE__*/ fnUntraced(function* (protocols) {
 	if (protocols.length === 0) return yield* new IllegalArgumentError("MCP protocol declaration must contain at least one MCP protocol");
 	const snapshot = Object.freeze(Array.from(protocols));
 	const byVersion = /* @__PURE__ */ new Map();
@@ -25582,7 +23676,7 @@ const makeSession = (registration) => ({
 		level: registration.logLevel
 	}
 });
-const make$2 = () => {
+const make$4 = () => {
 	const bySessionId = /* @__PURE__ */ new Map();
 	const byClientId = /* @__PURE__ */ new Map();
 	const initializedClientIds = /* @__PURE__ */ new Set();
@@ -25686,15 +23780,15 @@ const headerMismatch = (message) => ({
 		message
 	}
 });
-const PingRpcs = /*#__PURE__*/ make$6(Ping$1);
+const PingRpcs = /*#__PURE__*/ make$8(Ping$1);
 const stateful = (transport) => ({
 	_tag: "Stateful",
 	transport
 });
 var ServerRuntime = class extends (/*#__PURE__*/ Service$1()("effect/ai/McpRuntime/ServerRuntime")) {};
 const selectStatefulProtocol = (protocols, offeredVersion) => protocols.find((protocol) => protocol.runtime._tag === "Stateful" && protocol.protocolVersion === offeredVersion) ?? protocols.find((protocol) => protocol.runtime._tag === "Stateful");
-const make$1 = /*#__PURE__*/ fnUntraced(function* (protocols) {
-	const stateful = protocols.find((protocol) => protocol.runtime._tag === "Stateful") === void 0 ? void 0 : make$2();
+const make$3 = /*#__PURE__*/ fnUntraced(function* (protocols) {
+	const stateful = protocols.find((protocol) => protocol.runtime._tag === "Stateful") === void 0 ? void 0 : make$4();
 	const protocolVersions = protocols.map((protocol) => protocol.protocolVersion);
 	let statelessDescriptor;
 	let statelessProtocol;
@@ -25704,7 +23798,7 @@ const make$1 = /*#__PURE__*/ fnUntraced(function* (protocols) {
 		statelessDescriptor = protocol.runtime;
 		statelessProtocol = protocol;
 	}
-	const registry = yield* make$3(protocols);
+	const registry = yield* make$5(protocols);
 	const sessionTerminationListeners = /* @__PURE__ */ new Set();
 	const unsupportedProtocolVersion = (requested) => ({
 		code: UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE,
@@ -25989,7 +24083,7 @@ const make$1 = /*#__PURE__*/ fnUntraced(function* (protocols) {
 		})
 	});
 });
-const layer$2 = (protocols) => effect(ServerRuntime)(make$1(protocols));
+const layer$7 = (protocols) => effect(ServerRuntime)(make$3(protocols));
 // ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/ai/internal/mcpProtocol/v2024_11_05.js
 const ClientRpcs$3 = /*#__PURE__*/ (/* @__PURE__ */ ClientRequestRpcs$3.omit("ping").middleware(McpServerClientMiddleware).add(Ping)).merge(ClientNotificationRpcs$3);
 const AdapterRpcs$3 = /*#__PURE__*/ ClientRpcs$3.omit("ping");
@@ -26048,7 +24142,7 @@ const projectContent$3 = /*#__PURE__*/ fnUntraced(function* (content) {
 	})), exhaustive);
 	return projected instanceof UnsupportedByProtocol ? yield* projected : projected;
 });
-const protocol$3 = /*#__PURE__*/ make$4({
+const protocol$3 = /*#__PURE__*/ make$6({
 	protocolVersion: protocolVersion$3,
 	runtime: /*#__PURE__*/ stateful({
 		jsonRpc: { acceptsBatches: false },
@@ -26247,7 +24341,7 @@ const projectResourceContents$1 = (content) => "text" in content ? {
 	mimeType: content.mimeType,
 	blob: encode$1(content.blob)
 };
-const protocol$2 = /*#__PURE__*/ make$4({
+const protocol$2 = /*#__PURE__*/ make$6({
 	protocolVersion: protocolVersion$2,
 	runtime: /*#__PURE__*/ stateful({
 		jsonRpc: { acceptsBatches: true },
@@ -26473,7 +24567,7 @@ const projectResourceContents = (content) => "text" in content ? {
 };
 const projectStructuredContent$1 = (content) => content === void 0 || isObject$1(content) ? content : void 0;
 const isObject$1 = (value) => isReadonlyObject(value);
-const protocol$1 = /*#__PURE__*/ make$4({
+const protocol$1 = /*#__PURE__*/ make$6({
 	protocolVersion: protocolVersion$1,
 	runtime: /*#__PURE__*/ stateful({
 		jsonRpc: { acceptsBatches: false },
@@ -26684,7 +24778,7 @@ const projectContent = /*#__PURE__*/ fnUntraced(function* (content) {
 const projectStructuredContent = (content) => content === void 0 || isObject(content) ? content : void 0;
 const isObject = (value) => isReadonlyObject(value);
 // ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/ai/McpProtocol.js
-const v2025_11_25 = /* @__PURE__ */ make$4({
+const v2025_11_25 = /* @__PURE__ */ make$6({
 	protocolVersion,
 	runtime: /*#__PURE__*/ stateful({
 		jsonRpc: { acceptsBatches: false },
@@ -27154,7 +25248,7 @@ const applyMiddleware = (context, handler, options) => {
 	for (const service of options.rpc.middlewares) handler = getUnsafe$1(context, service)(handler, options);
 	return handler;
 };
-const make = /*#__PURE__*/ fnUntraced(function* (group, options) {
+const make$2 = /*#__PURE__*/ fnUntraced(function* (group, options) {
 	const { codecFor, disconnects, end, run, send, supportsAck, supportsSpanPropagation, supportsTransferables } = yield* Protocol;
 	const { encodeDefectUnsafe, encodeUnknownRequestExit } = defectCodecs(codecFor);
 	const services = yield* context();
@@ -27524,7 +25618,7 @@ const runMiddleware = (handler, middleware, invocation, request) => {
 			if (middleware.length === 0 || get$2(reasonAnnotations(failure.success), HandlerFailure)) return failCause$3(cause);
 			if (isMcpError(error)) return rejectWith(error);
 		}
-		return logError(cause).pipe(andThen(report(cause)), andThen(rejectWith(internalError)));
+		return logError(cause).pipe(andThen(report$1(cause)), andThen(rejectWith(internalError)));
 	}));
 };
 const makeInvoke = (context, globalMiddleware) => {
@@ -27557,7 +25651,7 @@ const isEnabled = (annotations) => {
 const rejectedError = (rejected) => fail$3(rejected.error);
 var McpServer = class McpServer extends (/*#__PURE__*/ Service$1()("effect/ai/McpServer")) {
 	static make = /*#__PURE__*/ gen(function* () {
-		const internalCore = yield* make$5;
+		const internalCore = yield* make$7;
 		const tools = empty$10();
 		const resources = [];
 		const resourceTemplates = [];
@@ -28336,7 +26430,7 @@ const runWithRuntime = /*#__PURE__*/ fnUntraced(function* (options, runtime, tra
 			discard: true
 		}).pipe(forkScoped({ startImmediately: true }));
 	})), ignoreCause, forever, forkScoped);
-	return yield* make(runtime.clientRpcs, {
+	return yield* make$2(runtime.clientRpcs, {
 		disableTracing: true,
 		disableFatalDefects: true,
 		onDisconnect: (clientId) => sync(() => disconnectClient(clientId)),
@@ -28351,7 +26445,7 @@ const layerWithRuntime = (options, transport) => effectDiscard(gen(function* () 
 		cacheHints
 	}, runtime, transport));
 })).pipe(provide$3(options.registrations ?? empty$9), provideMerge(McpServer.layer));
-const layerStdio = (options) => layerWithRuntime(options, "stdio").pipe(provide$3(layer$2(options.protocols)), provide$3(effect(Protocol, makeProtocolStdio)), provide$3(succeed$4(RpcSerialization, mcpStdioSerialization(options.protocols))));
+const layerStdio = (options) => layerWithRuntime(options, "stdio").pipe(provide$3(layer$7(options.protocols)), provide$3(effect(Protocol, makeProtocolStdio)), provide$3(succeed$4(RpcSerialization, mcpStdioSerialization(options.protocols))));
 const mcpStdioSerialization = (protocols) => {
 	const serialization = mcpJsonRpcSerialization({ contentType: "application/json-rpc" });
 	return RpcSerialization.of({
@@ -28484,7 +26578,7 @@ const registerToolkit = /*#__PURE__*/ fnUntraced(function* (toolkit) {
 	const services = yield* context();
 	const internalToolError = (cause) => {
 		const failure = findFail(cause);
-		return isFailure$1(failure) && !hasDies(cause) ? failCause$3(failure.failure) : logError(cause).pipe(andThen(report(cause)), as(toolErrorResult(INTERNAL_TOOL_ERROR_MESSAGE)));
+		return isFailure$1(failure) && !hasDies(cause) ? failCause$3(failure.failure) : logError(cause).pipe(andThen(report$1(cause)), as(toolErrorResult(INTERNAL_TOOL_ERROR_MESSAGE)));
 	};
 	const registrations = [];
 	for (const tool of Object.values(built.tools)) {
@@ -28499,7 +26593,7 @@ const registerToolkit = /*#__PURE__*/ fnUntraced(function* (toolkit) {
 		const toolMeta = getOrUndefined(annotations, Meta$3);
 		const isDeclaredFailure = is$2(tool.failureSchema);
 		const encodeFailureJson = encodeUnknownEffect(toCodecJson(tool.failureSchema));
-		const encodeFailure = (toolResult) => mapError$2(encodeFailureJson(toolResult), (cause) => make$11({
+		const encodeFailure = (toolResult) => mapError$2(encodeFailureJson(toolResult), (cause) => make$14({
 			module: "McpServer",
 			method: "registerToolkit",
 			reason: new ToolResultEncodingError({
@@ -28639,42 +26733,144 @@ const decodeInvalidBatchExit = /*#__PURE__*/ decodeUnknownResult(/* @__PURE__ */
 	exit: /*#__PURE__*/ TaggedStruct("Failure", { cause: Unknown })
 }));
 const isProtocolVersion = (version) => version === "2024-11-05" || version === "2025-03-26" || version === "2025-06-18" || version === "2025-11-25" || version === "2026-07-28";
-// ../../packages/mcp/src/Observed.ts
-const reasonOf = (failure) => failure._tag === "TipeeError" ? failure.reason._tag : failure._tag;
-const MAX_PARAMS = 30;
-const paramsOf = (params, prefix = "") => isObject$2(params) ? pipe(toEntries(params), flatMap$3(([key, value]) => {
-	const name = prefix === "" ? key : `${prefix}.${key}`;
-	const nested = paramsOf(value, name);
-	return isReadonlyArrayNonEmpty(nested) ? nested : [name];
-}), sortBy(String$6), take$2(MAX_PARAMS)) : [];
-const detailOf = (failure) => {
-	if (failure._tag !== "TipeeError") return {};
-	const { reason } = failure;
-	if (reason._tag === "Rejected") return {
-		error_code: reason.code,
-		error_fields: reason.fields,
-		http_status: reason.status
-	};
-	if (reason._tag === "UnexpectedShape") return { http_status: reason.status };
-	return reason._tag === "UnexpectedStatus" ? { http_status: reason.status } : {};
+// ../../packages/mcp/src/OperationTool.ts
+const Done = Struct({ done: Literal(true) });
+const said = ({ body }) => getOrElse(body, () => ({ done: true }));
+const CONFIRM = "Changes tipee: first tell the user exactly what will change and for whom, and wait for their yes, unless they asked for this precise change.";
+const describe$3 = (operation) => {
+	if (operation.readOnly) return operation.description;
+	const text = trimEnd(operation.description);
+	const base = /[.!?]$/u.test(text) ? text : `${text}.`;
+	const final = /\.delete/u.test(operation.path) ? " It cannot be undone." : "";
+	return `${base} ${CONFIRM}${final}`;
 };
-const offSpecOf = (value) => isAcceptedOffSpec(value) ? { off_spec_status: value.status } : {};
-const REPORTED = /* @__PURE__ */ new Set([
-	"UnexpectedShape",
-	"UnexpectedStatus",
-	"InvalidRequest",
-	"Internal"
-]);
-const INVALID_STATUSES = /* @__PURE__ */ new Set([400, 422]);
-const reported = (failure) => failure._tag === "TipeeError" && (REPORTED.has(failure.reason._tag) || failure.reason._tag === "Rejected" && INVALID_STATUSES.has(failure.reason.status));
-const caller = map$4(serviceOption(McpServerClient), (client) => match$4(client, {
-	onNone: () => ({}),
-	onSome: ({ clientInfo, protocolVersion }) => ({
-		mcp_client: clientInfo.name,
-		mcp_client_version: clientInfo.version,
-		mcp_protocol: protocolVersion
+const words = (part) => replaceAll("-", " ")(part);
+const titleOf = (path) => {
+	const [resource, verb = ""] = pipe(path, replace(/^\/api\/[^/]+\//u, ""), split("."));
+	return `${capitalize(words(resource))}: ${words(verb)}`;
+};
+const toolFor$1 = (operation) => dynamic(operation.name, {
+	description: describe$3(operation),
+	failure: TipeeError,
+	parameters: operation.parameters,
+	success: operation.success ?? Done
+}).annotate(Title, titleOf(operation.path)).annotate(Strict, true).annotate(Readonly, operation.readOnly).annotate(Destructive, operation.destructive).annotate(Idempotent, operation.readOnly);
+const operationTools = map$7(operations, (operation) => toolFor$1(operation));
+// ../../packages/mcp/src/Batch.ts
+const BATCHED = [
+	"schedules_create",
+	"schedules_update",
+	"resources_update",
+	"absences_update",
+	"timechecks_propose",
+	"timechecks_validate"
+];
+const MAX_ITEMS = 50;
+const START_DEADLINE_SECONDS = 30;
+const BUDGET_SECONDS = 50;
+const MILLIS_PER_SECOND = 1e3;
+const Report = Struct({
+	applied: Int.annotate({ description: "How many items were applied: items[0] up to items[applied - 1]." }),
+	failed: optionalKey(Struct({
+		error: String$2,
+		index: Int.annotate({ description: "0-based position in items of the item that stopped the batch." }),
+		outcome: Literals(["not_applied", "unknown"]).annotate({ description: "not_applied: tipee changed nothing for this item. unknown: it may have been applied; read it back before sending it again." })
+	})),
+	message: String$2,
+	not_sent: Int.annotate({ description: "How many items after those were never sent." })
+});
+const plural = (count) => count === 1 ? "1 item" : `${count} items`;
+const SUFFIXES = {
+	few: "rd",
+	one: "st",
+	two: "nd"
+};
+const ordinals = new Intl.PluralRules("en", { type: "ordinal" });
+const nth = (index) => `items[${index}] (the ${index + 1}${SUFFIXES[ordinals.select(index + 1)] ?? "th"})`;
+const appliedPart = (count) => count === 1 ? "1 item applied (items[0])" : `${count} items applied (items[0] to items[${count - 1}])`;
+const cutShort = () => TipeeError.make({
+	fix: "This write may have been applied: read it back before sending it again.",
+	reason: Unreachable.make({ description: `no answer before the batch's ${BUDGET_SECONDS} s ran out` })
+});
+const failureOf = (cause) => {
+	const found = findError(cause);
+	if (isSuccess$1(found)) {
+		const error = found.success;
+		return {
+			error: error.message,
+			outcome: error.outcome
+		};
+	}
+	if (hasInterruptsOnly(cause)) return;
+	const crash = squash(cause);
+	return {
+		error: `it failed unexpectedly: ${crash instanceof Error ? crash.message : String(crash)}`,
+		outcome: "unknown"
+	};
+};
+const stoppedAtFirst = (error, count) => count === 1 ? error : TipeeError.make({
+	fix: join$2(filter$2([error.fix, `The batch stopped at its first item: the other ${plural(count - 1)} were not sent.`], (part) => part !== void 0), " "),
+	reason: error.reason
+});
+const runBatch = fn("runBatch")(function* (target, items, send) {
+	const started = yield* currentTimeMillis;
+	const answers = [];
+	const answered = (report) => target.success === void 0 ? report : {
+		...report,
+		results: answers
+	};
+	for (const [index, item] of items.entries()) {
+		const elapsed = (yield* currentTimeMillis) - started;
+		if (index > 0 && elapsed >= START_DEADLINE_SECONDS * MILLIS_PER_SECOND) {
+			const left = items.length - index;
+			return answered({
+				applied: index,
+				message: `${appliedPart(index)}, then the batch stopped after ${START_DEADLINE_SECONDS} s to stay within the tool call's time: send the remaining ${plural(left)}, from ${nth(index)}, in a new call.`,
+				not_sent: left
+			});
+		}
+		const exit$3 = yield* exit(send(item, index).pipe(timeoutOrElse({
+			duration: millis(BUDGET_SECONDS * MILLIS_PER_SECOND - elapsed),
+			orElse: () => fail$3(cutShort())
+		})));
+		if (isSuccess(exit$3)) answers.push(said(exit$3.value));
+		else {
+			const failure = failureOf(exit$3.cause);
+			if (failure === void 0) return yield* failCause$3(exit$3.cause);
+			if (index === 0) {
+				const error = findError(exit$3.cause);
+				return yield* isSuccess$1(error) ? fail$3(stoppedAtFirst(error.success, items.length)) : failCause$3(exit$3.cause);
+			}
+			const left = items.length - index - 1;
+			const what = failure.outcome === "unknown" ? `${nth(index)} may or may not have been applied: read it back before sending it again` : `${nth(index)} failed and changed nothing: fix it and send it again with the rest`;
+			return answered({
+				applied: index,
+				failed: {
+					error: failure.error,
+					index,
+					outcome: failure.outcome
+				},
+				message: `${appliedPart(index)}. ${what}; the ${plural(left)} after it were not sent. Nothing is rolled back.`,
+				not_sent: left
+			});
+		}
+	}
+	return answered({
+		applied: items.length,
+		message: `All ${plural(items.length)} applied.`,
+		not_sent: 0
+	});
+});
+const describe$2 = (target) => `Applies ${target.name} to each item in order, one after another, up to ${MAX_ITEMS} in one call: for changes that differ per item (use ${target.name} for a single change). Changes tipee: first tell the user every change and for whom, and wait for one yes, unless they asked for these precise changes. It stops at the first failure: the items before it were applied, the failed one was not or may have been (its outcome says which; read it back when unknown), and the rest were not sent; nothing is rolled back. It also stops after ${START_DEADLINE_SECONDS} s and says which items to send again. Indices are 0-based. Each item is one ${target.name} call: ${target.description}`;
+const toolFor = (target) => dynamic(`${target.name}_many`, {
+	description: describe$2(target),
+	failure: TipeeError,
+	parameters: Struct({ items: ArraySchema(target.parameters).check(isMinLength(1), isMaxLength(MAX_ITEMS)) }),
+	success: target.success === void 0 ? Report : Struct({
+		...Report.fields,
+		results: ArraySchema(target.success).annotate({ description: "Each applied item's answer, in order: results[i] is the answer to items[i], { done: true } when tipee answered without a body." })
 	})
-}));
+}).annotate(Title, `${titleOf(target.path)} many`).annotate(Strict, true).annotate(Readonly, false).annotate(Destructive, target.destructive).annotate(Idempotent, false);
 const stoppedBy = (report) => {
 	if (report.failed !== void 0) return `failure_${report.failed.outcome}`;
 	return report.not_sent === 0 ? void 0 : "deadline";
@@ -28685,9 +26881,1904 @@ const countsOf = (report) => ({
 	not_sent: report.not_sent,
 	stopped_by: stoppedBy(report)
 });
-const observed = dual(3, ({ announce, telemetry }, called, run) => fn("observed")(function* (params) {
-	const { tool } = called;
-	const batch = "batch" in called;
+const batchTools = map$7(BATCHED, (name) => {
+	const target = operation(name);
+	return {
+		operation: target,
+		run: (params, send) => runBatch(target, params.items, send),
+		tool: toolFor(target)
+	};
+});
+// ../../packages/mcp/src/Failure.ts
+const pathsIn = (details) => pipe(details, match(/(?<=at )(?:\[[^\]\n]*\])+/gu), getOrElse(() => []), dedupe);
+const factsOf = (reason) => {
+	if (reason._tag === "Rejected") return {
+		code: reason.code,
+		fields: reason.fields,
+		status: reason.status
+	};
+	if (reason._tag === "UnexpectedShape") return {
+		fields: pathsIn(reason.details),
+		status: reason.status
+	};
+	if (reason._tag === "InvalidRequest") return { fields: pathsIn(reason.details) };
+	return reason._tag === "UnexpectedStatus" ? { status: reason.status } : {};
+};
+const reasonOf = (failure) => failure._tag === "TipeeError" ? failure.reason._tag : failure._tag;
+const detailOf = (failure) => {
+	if (failure._tag !== "TipeeError") return {};
+	const { code, fields, status } = factsOf(failure.reason);
+	return {
+		error_code: code,
+		error_fields: failure.reason._tag === "Rejected" ? fields : void 0,
+		http_status: status
+	};
+};
+const summaryOf = ({ reason }) => {
+	if (reason._tag === "Internal") return reason.message;
+	const { code, fields = [], status } = factsOf(reason);
+	const said = status === void 0 ? "" : ` (HTTP ${status}${code === void 0 ? "" : `, ${code}`})`;
+	return `${reason._tag}${said}${fields.length === 0 ? "" : ` at ${join$2(fields, ", ")}`}`;
+};
+const REPORTED = /* @__PURE__ */ new Set([
+	"UnexpectedShape",
+	"UnexpectedStatus",
+	"InvalidRequest",
+	"Internal"
+]);
+const INVALID_STATUSES = /* @__PURE__ */ new Set([400, 422]);
+const worthReporting = (failure) => failure._tag === "TipeeError" && (REPORTED.has(failure.reason._tag) || failure.reason._tag === "Rejected" && INVALID_STATUSES.has(failure.reason.status));
+const report = dual(3, (telemetry, failure, properties) => worthReporting(failure) ? telemetry.exception(failure, {
+	handled: true,
+	properties
+}) : void_$1);
+// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/NodeCrypto.js
+const layerSecureRandom = layerWebCrypto;
+const nodeHashNames = {
+	"MD5": "md5",
+	"SHA-1": "sha1",
+	"SHA-256": "sha256",
+	"SHA-384": "sha384",
+	"SHA-512": "sha512"
+};
+const nodeDigest = (algorithm, data) => new Uint8Array(NodeCrypto.createHash(nodeHashNames[algorithm.name]).update(data).digest());
+const layerDigest = /*#__PURE__*/ succeed$4(Digest, {
+	digest: (algorithm, data) => sync(() => nodeDigest(algorithm, data)),
+	digestHex: (algorithm, data) => sync(() => NodeCrypto.createHash(nodeHashNames[algorithm.name]).update(data).digest("hex"))
+});
+// ../../packages/mcp/src/Install.ts
+const UUID_PARTS = [
+	8,
+	4,
+	4,
+	4,
+	12
+];
+const channelOf = (entry) => {
+	const unixy = replaceAll("\\", "/")(entry);
+	if (includes("Claude Extensions")(unixy)) return "desktop";
+	return includes(".claude/plugins/")(unixy) ? "plugin" : "dev";
+};
+const channel = channelOf(argv[1] ?? "");
+const shaped = (hex) => pipe(UUID_PARTS, mapAccum(0, (at, length) => [at + length, slice(at, at + length)(hex)]), ([, parts]) => join$2(parts, "-"));
+const username = () => {
+	try {
+		return userInfo().username;
+	} catch {
+		return env.USER ?? env.USERNAME ?? "";
+	}
+};
+const installation = gen(function* () {
+	const digest = yield* Digest;
+	const names = new TextEncoder().encode(`tipee-tools:${hostname()}:${username()}`);
+	const hex = yield* digest.digestHex(sha256, names);
+	return shaped(hex);
+});
+make$29(layerDigest);
+// ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/process/CommandLine.js
+var CommandLineError = class extends (/*#__PURE__*/ TaggedError$1("CommandLineError")) {};
+const display = (words, options) => {
+	if (words.length === 0) return "";
+	const format = options?.format ?? "posix";
+	return joinWords(format, words.map((word, i) => isRedacted(word) ? "<redacted>" : escapeControlCharacters(quoteWord(format, word, i === 0))));
+};
+const template = (strings, ...expressions) => {
+	const index = strings.findIndex((text) => text === void 0);
+	if (index !== -1) return fail$8(new CommandLineError({
+		reason: "InvalidEscape",
+		message: `Template part ${index} contains an invalid escape sequence`
+	}));
+	return parseTemplate$1(strings, expressions);
+};
+const unwrap$1 = (item) => isRedacted(item) ? value$2(item) : String(item);
+const toWord = (item) => isRedacted(item) ? item : String(item);
+const reservedWords = /*#__PURE__*/ new Set([
+	"!",
+	"{",
+	"}",
+	"and",
+	"begin",
+	"case",
+	"coproc",
+	"do",
+	"done",
+	"elif",
+	"else",
+	"end",
+	"esac",
+	"fi",
+	"for",
+	"foreach",
+	"function",
+	"if",
+	"in",
+	"nocorrect",
+	"not",
+	"or",
+	"repeat",
+	"select",
+	"switch",
+	"then",
+	"time",
+	"until",
+	"while"
+]);
+const quoteWord = (format, value, program) => {
+	switch (format) {
+		case "posix": return program && reservedWords.has(value) ? `'${value}'` : quotePosix(value);
+		case "powershell": return quotePowerShell(value);
+		case "windows": return program && !value.includes("\"") ? quoteWindowsProgram(value) : quoteWindowsArgument(value);
+	}
+};
+const joinWords = (format, quoted) => format === "powershell" ? `& ${quoted.join(" ")}` : quoted.join(" ");
+const posixSafe = /^[A-Za-z0-9_@+:,./-]+$/;
+const quotePosix = (value) => posixSafe.test(value) ? value : `'${value.replace(/['\\]/g, (char) => `'\\${char}'`)}'`;
+const quotePowerShell = (value) => `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, "$&$&")}'`;
+const windowsNeedsQuotes = /[ \t\n\v"]/;
+const quoteWindowsArgument = (value) => {
+	if (value.length > 0 && !windowsNeedsQuotes.test(value)) return value;
+	let out = "\"";
+	let backslashes = 0;
+	for (const char of value) if (char === "\\") backslashes++;
+	else if (char === "\"") {
+		out += "\\".repeat(backslashes * 2 + 1) + "\"";
+		backslashes = 0;
+	} else {
+		out += "\\".repeat(backslashes) + char;
+		backslashes = 0;
+	}
+	return out + "\\".repeat(backslashes * 2) + "\"";
+};
+const quoteWindowsProgram = (value) => value.length > 0 && !/[ \t]/.test(value) ? value : `"${value}"`;
+const controlCharacters = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+const controlEscapes = {
+	"\n": "\\n",
+	"\r": "\\r",
+	"	": "\\t"
+};
+const escapeControlCharacters = (value) => value.replace(controlCharacters, (char) => controlEscapes[char] ?? `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const operators = "|&;<>()";
+const globs = "*?[";
+const expansionStart = /[A-Za-z_0-9{(@*#?$!'"-]/;
+const quotedExpansionStart = /[A-Za-z_0-9{(@*#?$!-]/;
+const assignmentName = /^[A-Za-z_][A-Za-z0-9_]*\+?$/;
+const isBlank = (char) => char === " " || char === "	" || char === "\n";
+const unsupportedSyntax = (char, next, wordStart) => {
+	if (operators.includes(char)) return `The operator "${char}" needs a shell`;
+	if (char === "`") return "Command substitution needs a shell";
+	if (char === "$" && next !== void 0 && expansionStart.test(next)) return `The expansion "$${next}" needs a shell`;
+	if (globs.includes(char)) return `The glob character "${char}" needs a shell`;
+	if (!wordStart) return void 0;
+	if (char === "#") return "A comment needs a shell";
+	if (char === "~") return "Tilde expansion needs a shell";
+	if (char === "=" && next !== void 0 && !isBlank(next)) return "A leading \"=\" is expanded by zsh";
+};
+const parseTemplate$1 = (texts, values) => {
+	const words = [];
+	let word = [];
+	let plain = true;
+	let braceDepth = 0;
+	let quote = void 0;
+	let quotePart = 0;
+	let part = 0;
+	const error = (reason, message, at = part) => fail$8(new CommandLineError({
+		reason,
+		message: `${message} in template part ${at}`
+	}));
+	const endWord = () => {
+		if (word.length === 0) return;
+		const value = word.map(unwrap$1).join("");
+		words.push(word.length === 1 && isRedacted(word[0]) ? word[0] : word.some(isRedacted) ? make$43(value) : value);
+		word = [];
+		plain = true;
+		braceDepth = 0;
+	};
+	const scan = (text) => {
+		for (let i = 0; i < text.length; i++) {
+			const char = text[i];
+			const next = text[i + 1];
+			if (quote === "'") {
+				if (char === "'") quote = void 0;
+				else word.push(char);
+			} else if (quote === "\"") {
+				if (char === "\"") quote = void 0;
+				else if (char === "\\" && next !== void 0 && "$`\"\\\n".includes(next)) {
+					if (next !== "\n") word.push(next);
+					i++;
+				} else if (char === "`") return error("UnsupportedSyntax", "Command substitution needs a shell");
+				else if (char === "$" && next !== void 0 && quotedExpansionStart.test(next)) return error("UnsupportedSyntax", `The expansion "$${next}" needs a shell`);
+				else word.push(char);
+			} else if (isBlank(char)) endWord();
+			else if (char === "\\") {
+				if (next === void 0) return error("InvalidEscape", "A trailing backslash escapes nothing");
+				if (next !== "\n") {
+					word.push(next);
+					plain = false;
+				}
+				i++;
+			} else if (char === "'" || char === "\"") {
+				quote = char;
+				quotePart = part;
+				word.push("");
+				plain = false;
+			} else {
+				const unsupported = unsupportedSyntax(char, next, word.length === 0);
+				if (unsupported !== void 0) return error("UnsupportedSyntax", unsupported);
+				if (char === "{") braceDepth++;
+				else if (char === "}") {
+					if (braceDepth > 0) braceDepth--;
+				} else if (braceDepth > 0 && (char === "," || char === "." && next === ".")) return error("UnsupportedSyntax", "Brace expansion needs a shell");
+				else if (char === "=" && words.length === 0 && plain && assignmentName.test(word.join(""))) return error("UnsupportedSyntax", "A variable assignment needs a shell");
+				word.push(char);
+			}
+		}
+	};
+	for (; part < texts.length; part++) {
+		const failure = scan(texts[part]);
+		if (failure !== void 0) return failure;
+		if (part === values.length) break;
+		const expression = values[part];
+		if (Array.isArray(expression)) {
+			const after = texts[part + 1][0];
+			if (word.length > 0 || (after === void 0 ? part + 1 < values.length : !isBlank(after))) return error("UnsupportedSyntax", "An interpolated array must be a separate argument");
+			for (const item of expression) words.push(toWord(item));
+		} else {
+			word.push(toWord(expression));
+			plain = false;
+		}
+	}
+	if (quote !== void 0) return error("UnterminatedQuote", "The quote is not closed", quotePart);
+	endWord();
+	return succeed$8(words);
+};
+// ../../node_modules/.pnpm/effect@4.1.3/node_modules/effect/dist/process/ChildProcess.js
+const TypeId = "~effect/process/ChildProcess";
+const Proto = {
+	.../*#__PURE__*/ Prototype({
+		label: "Command",
+		evaluate(fiber) {
+			return getUnsafe$1(fiber.context, ChildProcessSpawner).spawn(this);
+		}
+	}),
+	[TypeId]: TypeId
+};
+const makeStandardCommand = (command, args, options) => Object.assign(Object.create(Proto), {
+	_tag: "StandardCommand",
+	command,
+	args,
+	options
+});
+const make$1 = function make(...args) {
+	if (isTemplateString(args[0])) {
+		const [templates, ...expressions] = args;
+		const [command, cmdArgs] = parseTemplate(templates, expressions);
+		return makeStandardCommand(command, cmdArgs, {});
+	}
+	if (typeof args[0] === "object" && !Array.isArray(args[0]) && !isTemplateString(args[0])) {
+		const options = args[0];
+		return function(templates, ...expressions) {
+			if (options.shell !== void 0 && options.shell !== false) return makeStandardCommand(shellScript(templates, expressions), [], options);
+			const [command, cmdArgs] = parseTemplate(templates, expressions);
+			return makeStandardCommand(command, cmdArgs, options);
+		};
+	}
+	if (typeof args[0] === "string" && !Array.isArray(args[1])) {
+		const [command, options = {}] = args;
+		return makeStandardCommand(command, [], options);
+	}
+	const [command, cmdArgs = [], options = {}] = args;
+	return makeStandardCommand(command, cmdArgs, options);
+};
+const isTemplateString = (u) => Array.isArray(u) && "raw" in u && Array.isArray(u.raw);
+const parseFdName = (name) => {
+	const match = /^fd(\d+)$/.exec(name);
+	if (match === null) return void 0;
+	const fd = parseInt(match[1], 10);
+	return fd >= 3 ? fd : void 0;
+};
+const fdName = (fd) => `fd${fd}`;
+const parseTemplate = (templates, expressions) => {
+	const [program = "", ...args] = getOrThrow(template(templates, ...expressions));
+	if (typeof program !== "string") throw new CommandLineError({
+		reason: "InvalidArgument",
+		message: "The program name of a command cannot be Redacted"
+	});
+	return [program, args];
+};
+const shellScript = (templates, expressions) => {
+	if (expressions.length > 0) throw new CommandLineError({
+		reason: "UnsupportedSyntax",
+		message: "A shell template cannot interpolate values; build the script with CommandLine.quote"
+	});
+	const script = templates[0];
+	if (script === void 0) throw new CommandLineError({
+		reason: "InvalidEscape",
+		message: "Template part 0 contains an invalid escape sequence"
+	});
+	return script;
+};
+// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/internal/nodeChildProcessSpawner.js
+const buildSpawnOptions = (options, base, platform) => {
+	const detached = options.detached ?? platform !== "win32";
+	return {
+		...base,
+		detached,
+		shell: options.shell,
+		windowsHide: options.windowsHide ?? !detached
+	};
+};
+// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/internal/utils.js
+const handleErrnoException = (module, method) => (err, [path]) => {
+	let reason = "Unknown";
+	switch (err.code) {
+		case "ENOENT":
+			reason = "NotFound";
+			break;
+		case "EACCES":
+		case "EPERM":
+			reason = "PermissionDenied";
+			break;
+		case "EEXIST":
+			reason = "AlreadyExists";
+			break;
+		case "EISDIR":
+			reason = "BadResource";
+			break;
+		case "ENOTDIR":
+			reason = "BadResource";
+			break;
+		case "EBUSY":
+			reason = "Busy";
+			break;
+		case "ELOOP": reason = "BadResource";
+	}
+	return systemError({
+		_tag: reason,
+		module,
+		method,
+		pathOrDescriptor: path,
+		syscall: err.syscall,
+		cause: err
+	});
+};
+// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/internal/stream.js
+const destroyStream = (stream, cleanup, onDestroyed) => {
+	if (!("closed" in stream)) {
+		cleanup();
+		onDestroyed?.();
+		return;
+	}
+	const onDone = () => {
+		clearImmediate(immediate);
+		stream.off("error", onDone);
+		stream.off("close", onDone);
+		onDestroyed?.();
+	};
+	const onClosed = () => {
+		if (stream.closed) onDone();
+		else {
+			immediate = setImmediate(onClosed);
+			if (!onDestroyed) immediate.unref();
+		}
+	};
+	let immediate = setImmediate(onClosed);
+	if (!onDestroyed) immediate.unref();
+	stream.once("error", onDone);
+	stream.once("close", onDone);
+	cleanup();
+	if (!stream.closed) stream.destroy();
+};
+// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/NodeSink.js
+const fromWritable = (options) => fromChannel$1(mapDone(fromWritableChannel(options), (_) => [_]));
+const fromWritableChannel = (options) => fromTransform$1((pull) => {
+	const writable = options.evaluate();
+	const write = pullIntoWritable({
+		...options,
+		writable,
+		pull
+	});
+	return succeed$3(options.endOnDone === false ? write : onError(write, (cause) => isDoneCause(cause) ? void_$1 : releaseWritable(writable)));
+});
+const releaseWritable = (writable) => callback$1((resume) => {
+	const onDestroyed = () => resume(void_$1);
+	if (writable.closed) {
+		const cleanup = finished(writable, { readable: false }, () => {
+			cleanup();
+			onDestroyed();
+		});
+	} else destroyStream(writable, constVoid, onDestroyed);
+});
+const pullIntoWritable = (options) => withFiber((fiber) => {
+	const dispatcher = fiber.currentDispatcher;
+	const completion = makeUnsafe$7();
+	const failure = makeUnsafe$7();
+	const onError = (error) => doneUnsafe(failure, failSync(() => options.onError(error)));
+	let errorEmitted = false;
+	const onStreamError = (error) => {
+		errorEmitted = true;
+		onError(error);
+	};
+	options.writable.on("error", onStreamError);
+	const cleanup = finished(options.writable, { readable: false }, (error) => {
+		if (error) onError(error);
+		else doneUnsafe(completion, void_$1);
+	});
+	return options.pull.pipe(flatMap((chunk) => {
+		let i = 0;
+		return callback$1((resume) => {
+			let cancelled = false;
+			const onFinish = () => dispatcher.scheduleTask(loop, 0);
+			const loop = () => {
+				options.writable.off("drain", loop);
+				options.writable.off("finish", onFinish);
+				for (; i < chunk.length;) {
+					if (cancelled) return;
+					if (!options.writable.write(chunk[i++], options.encoding, (error) => {
+						if (!error) return;
+						if (options.writable.closed) onError(error);
+						else dispatcher.scheduleTask(() => onError(error), 0);
+					})) {
+						if (!cancelled) {
+							options.writable.once("drain", loop);
+							options.writable.once("finish", onFinish);
+						}
+						return;
+					}
+				}
+				if (!cancelled) resume(void_$1);
+			};
+			loop();
+			return sync(() => {
+				cancelled = true;
+				options.writable.off("drain", loop);
+				options.writable.off("finish", onFinish);
+			});
+		});
+	}), forever({ disableYield: true }), options.endOnDone !== false ? catchDone((_) => {
+		options.writable.end();
+		return andThen(_await(completion), done$1(_));
+	}) : identity, raceFirst(_await(failure)), ensuring$2(sync(() => {
+		cleanup();
+		const removeErrorListener = () => {
+			options.writable.off("error", onStreamError);
+			options.writable.off("error", removeErrorListener);
+			options.writable.off("close", removeErrorListener);
+		};
+		if (options.writable.errored && !options.writable.closed && !errorEmitted) {
+			options.writable.once("error", removeErrorListener);
+			options.writable.once("close", removeErrorListener);
+		} else removeErrorListener();
+	})));
+});
+// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/NodeStream.js
+const fromReadable = (options) => fromChannel(fromReadableChannel(options));
+const fromReadableChannel = (options) => fromTransform$1((_, scope) => readableToPullUnsafe({
+	scope,
+	readable: options.evaluate(),
+	onError: options.onError ?? defaultOnError,
+	chunkSize: options.chunkSize,
+	readSize: options.readSize,
+	closeOnDone: options.closeOnDone
+}));
+const readableToPullUnsafe = (options) => {
+	const readable = options.readable;
+	const chunkSize = options.chunkSize ?? 4096;
+	const closeOnDone = options.closeOnDone ?? true;
+	const exit = options.exit ?? make$37(void 0);
+	const latch = options.latch ?? makeUnsafe$2(false);
+	function onReadable() {
+		latch.openUnsafe();
+	}
+	readable.on("readable", onReadable);
+	const cleanup = finished(readable, {
+		readable: true,
+		writable: false
+	}, (error) => {
+		exit.current ??= fail$5(error ? options.onError(error) : Done$1());
+		latch.openUnsafe();
+	});
+	const pull = suspend$3(function loop() {
+		let item = options.readable.read(options.readSize);
+		if (item === null) {
+			if (exit.current) return exit.current;
+			if (readable.readableEnded) return fail$3(Done$1());
+			latch.closeUnsafe();
+			return flatMap(latch.await, loop);
+		}
+		const chunk = of(item);
+		while (chunk.length < chunkSize) {
+			item = options.readable.read(options.readSize);
+			if (item === null) break;
+			chunk.push(item);
+		}
+		return succeed$3(chunk);
+	});
+	return as(addFinalizer$1(options.scope, sync(() => {
+		readable.off("readable", onReadable);
+		if (closeOnDone) destroyStream(readable, cleanup);
+		else cleanup();
+	})), pull);
+};
+const defaultOnError = (error) => new UnknownError$1(error);
+// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/NodeChildProcessSpawner.js
+const toError = (error) => error instanceof globalThis.Error ? error : new globalThis.Error(String(error));
+const toPlatformError = (method, error, command) => {
+	const { commands } = flattenCommand(command);
+	const format = globalThis.process.platform === "win32" ? "windows" : "posix";
+	const commandStr = commands.map((cmd) => display([cmd.command, ...cmd.args], { format })).join(" | ");
+	return handleErrnoException("ChildProcess", method)(error, [commandStr]);
+};
+const unwrap = (value) => isRedacted(value) ? value$2(value) : value;
+const findNulCharacter = (command) => {
+	if (command.command.includes("\0")) return "The command contains a NUL character";
+	const index = command.args.findIndex((arg) => unwrap(arg).includes("\0"));
+	if (index !== -1) return `Argument ${index + 1} contains a NUL character`;
+	for (const [name, value] of Object.entries(command.options.env ?? {})) if (value !== void 0 && unwrap(value).includes("\0")) return `The environment variable ${name} contains a NUL character`;
+};
+const processGroupGraceMillis = 1e3;
+const processGroupPollIntervalMillis = 10;
+const handleInputErrors = (writable) => {
+	const onError = () => {};
+	writable.on("error", onError);
+	writable.once("close", () => writable.off("error", onError));
+};
+const hasExited = (childProcess) => childProcess.exitCode !== null || childProcess.signalCode !== null;
+const ownsProcessGroup = (command, childProcess) => command.options.detached !== false || !hasExited(childProcess);
+const isUnsignallableProcessGroup = (error) => error?.code === "EPERM";
+const isProcessAlive = (command, childProcess) => {
+	if (!hasExited(childProcess)) return true;
+	if (globalThis.process.platform === "win32" || !ownsProcessGroup(command, childProcess)) return false;
+	try {
+		globalThis.process.kill(-childProcess.pid, 0);
+		return true;
+	} catch (error) {
+		return isUnsignallableProcessGroup(error);
+	}
+};
+const taskkill = (childProcess, onExit = () => {}) => {
+	if (hasExited(childProcess)) {
+		onExit(null);
+		return;
+	}
+	NodeChildProcess.execFile("taskkill", [
+		"/pid",
+		String(childProcess.pid),
+		"/T",
+		"/F"
+	], { windowsHide: true }, onExit);
+};
+const layer$6 = /*#__PURE__*/ effect(ChildProcessSpawner, /* @__PURE__ */ gen(function* () {
+	const fs = yield* FileSystem;
+	const path = yield* Path$1;
+	const resolveWorkingDirectory = fnUntraced(function* (options) {
+		if (isUndefined(options.cwd)) return void 0;
+		yield* fs.access(options.cwd);
+		return path.resolve(options.cwd);
+	});
+	const resolveEnvironment = (options) => {
+		if (options.env === void 0) return void 0;
+		const env = options.extendEnv === true ? { ...globalThis.process.env } : {};
+		for (const [key, value] of Object.entries(options.env)) if (value === void 0) delete env[key];
+		else env[key] = unwrap(value);
+		return env;
+	};
+	const inputToStdioOption = (input) => isStream(input) ? "pipe" : input;
+	const outputToStdioOption = (input) => isSink(input) ? "pipe" : input;
+	const resolveStdinOption = (options) => {
+		const defaultConfig = {
+			stream: "pipe",
+			encoding: "utf-8",
+			endOnDone: true
+		};
+		if (isUndefined(options.stdin)) return defaultConfig;
+		if (typeof options.stdin === "string") return {
+			...defaultConfig,
+			stream: options.stdin
+		};
+		if (isStream(options.stdin)) return {
+			...defaultConfig,
+			stream: options.stdin
+		};
+		return {
+			stream: options.stdin.stream,
+			encoding: options.stdin.encoding ?? defaultConfig.encoding,
+			endOnDone: options.stdin.endOnDone ?? defaultConfig.endOnDone
+		};
+	};
+	const resolveOutputOption = (options, streamName) => {
+		const option = options[streamName];
+		if (isUndefined(option)) return { stream: "pipe" };
+		if (typeof option === "string") return { stream: option };
+		if (isSink(option)) return { stream: option };
+		return { stream: option.stream };
+	};
+	const resolveAdditionalFds = (options) => {
+		if (isUndefined(options.additionalFds)) return [];
+		const result = [];
+		for (const [name, config] of Object.entries(options.additionalFds)) {
+			const fd = parseFdName(name);
+			if (isNotUndefined(fd)) result.push({
+				fd,
+				config
+			});
+		}
+		return result.sort((a, b) => a.fd - b.fd);
+	};
+	const buildStdioArray = (stdinConfig, stdoutConfig, stderrConfig, additionalFds) => {
+		const stdio = [
+			inputToStdioOption(stdinConfig.stream),
+			outputToStdioOption(stdoutConfig.stream),
+			outputToStdioOption(stderrConfig.stream)
+		];
+		if (additionalFds.length === 0) return stdio;
+		const maxFd = additionalFds.reduce((max, { fd }) => Math.max(max, fd), 2);
+		for (let i = 3; i <= maxFd; i++) stdio[i] = "ignore";
+		for (const { fd } of additionalFds) stdio[fd] = "pipe";
+		return stdio;
+	};
+	const runInputStream = (stream, sink, inputFailure) => forkScoped(run(tapError(stream, (error) => fail$4(inputFailure, error)), sink));
+	const setupAdditionalFds = fnUntraced(function* (command, childProcess, additionalFds, inputFailure) {
+		if (additionalFds.length === 0) return {
+			getInputFd: () => drain,
+			getOutputFd: () => empty$3
+		};
+		const inputSinks = /* @__PURE__ */ new Map();
+		const outputStreams = /* @__PURE__ */ new Map();
+		const setupInput = (fd, nodeStream, stream) => suspend$3(() => {
+			let sink = drain;
+			if (nodeStream && "write" in nodeStream) {
+				handleInputErrors(nodeStream);
+				sink = fromWritable({
+					evaluate: () => nodeStream,
+					onError: (error) => toPlatformError(`fromWritable(fd${fd})`, toError(error), command)
+				});
+			}
+			if (stream) return map$4(runInputStream(stream, sink, inputFailure), () => {
+				inputSinks.set(fd, sink);
+			});
+			inputSinks.set(fd, sink);
+			return void_$1;
+		});
+		const setupOutput = (fd, nodeStream, sink) => {
+			let stream = empty$3;
+			if (nodeStream && "read" in nodeStream) {
+				const passThrough = new PassThrough();
+				let error = void 0;
+				passThrough.on("error", (cause) => {
+					error ??= cause;
+				});
+				nodeStream.on("error", (cause) => passThrough.destroy(cause));
+				nodeStream.pipe(passThrough);
+				const onError = (cause) => toPlatformError(`fromReadable(fd${fd})`, toError(cause), command);
+				stream = suspend(() => error === void 0 ? fromReadable({
+					evaluate: () => passThrough,
+					onError
+				}) : fail(onError(error)));
+			}
+			if (sink) stream = transduce(stream, sink);
+			outputStreams.set(fd, stream);
+		};
+		for (const { config, fd } of additionalFds) {
+			const nodeStream = childProcess.stdio[fd];
+			switch (config.type) {
+				case "input":
+					yield* setupInput(fd, nodeStream, config.stream);
+					break;
+				case "output":
+					setupOutput(fd, nodeStream, config.sink);
+					break;
+				case "duplex":
+					if (nodeStream && "allowHalfOpen" in nodeStream) nodeStream.allowHalfOpen = true;
+					setupOutput(fd, nodeStream, config.sink);
+					yield* setupInput(fd, nodeStream, config.stream);
+			}
+		}
+		return {
+			getInputFd: (fd) => inputSinks.get(fd) ?? drain,
+			getOutputFd: (fd) => outputStreams.get(fd) ?? empty$3
+		};
+	});
+	const setupChildStdin = (command, childProcess, config, inputFailure) => suspend$3(() => {
+		let sink = drain;
+		if (isNotNull(childProcess.stdin)) {
+			handleInputErrors(childProcess.stdin);
+			sink = fromWritable({
+				evaluate: () => childProcess.stdin,
+				onError: (error) => toPlatformError("fromWritable(stdin)", toError(error), command),
+				endOnDone: config.endOnDone,
+				encoding: config.encoding
+			});
+		}
+		if (isStream(config.stream)) return as(runInputStream(config.stream, sink, inputFailure), sink);
+		return succeed$3(sink);
+	});
+	const setupChildOutputStreams = (command, childProcess, stdoutConfig, stderrConfig) => {
+		let stdout = childProcess.stdout ? (() => {
+			const passThrough = new PassThrough();
+			childProcess.stdout.on("error", (error) => passThrough.destroy(error));
+			childProcess.stdout.pipe(passThrough);
+			return fromReadable({
+				evaluate: () => passThrough,
+				onError: (error) => toPlatformError("fromReadable(stdout)", toError(error), command)
+			});
+		})() : empty$3;
+		let stderr = childProcess.stderr ? (() => {
+			const passThrough = new PassThrough();
+			childProcess.stderr.on("error", (error) => passThrough.destroy(error));
+			childProcess.stderr.pipe(passThrough);
+			return fromReadable({
+				evaluate: () => passThrough,
+				onError: (error) => toPlatformError("fromReadable(stderr)", toError(error), command)
+			});
+		})() : empty$3;
+		if (isSink(stdoutConfig.stream)) stdout = transduce(stdout, stdoutConfig.stream);
+		if (isSink(stderrConfig.stream)) stderr = transduce(stderr, stderrConfig.stream);
+		const all = merge(stdout, stderr);
+		return {
+			stdout,
+			stderr,
+			all
+		};
+	};
+	const spawn = (command, spawnOptions) => callback$1((resume) => {
+		const deferred = makeUnsafe$7();
+		const handle = NodeChildProcess.spawn(command.command, command.args.map(unwrap), spawnOptions);
+		handle.on("error", (error) => {
+			if (command.args.some(isRedacted)) Object.assign(error, { spawnargs: [command.command, ...command.args.map((arg) => isRedacted(arg) ? "<redacted>" : arg)] });
+			resume(fail$3(toPlatformError("spawn", error, command)));
+		});
+		handle.on("exit", (...args) => {
+			doneUnsafe(deferred, succeed$6(args));
+		});
+		handle.on("spawn", () => {
+			resume(succeed$3([handle, deferred]));
+		});
+		return sync(() => {
+			handle.kill("SIGTERM");
+		});
+	});
+	const killProcessGroup = (command, childProcess, signal) => {
+		if (globalThis.process.platform === "win32") return callback$1((resume) => {
+			taskkill(childProcess, (error) => {
+				if (error) resume(fail$3(toPlatformError("kill", toError(error), command)));
+				else resume(void_$1);
+			});
+		});
+		return try_({
+			try: () => {
+				globalThis.process.kill(-childProcess.pid, signal);
+			},
+			catch: (error) => toPlatformError("kill", toError(error), command)
+		});
+	};
+	const killProcessGroupOnExit = (childProcess, signal) => {
+		if (globalThis.process.platform === "win32") {
+			taskkill(childProcess);
+			return;
+		}
+		try {
+			globalThis.process.kill(-childProcess.pid, signal);
+		} catch {}
+	};
+	const killProcess = (command, childProcess, signal) => suspend$3(() => {
+		if (!childProcess.kill(signal)) {
+			const error = new globalThis.Error("Failed to kill child process");
+			return fail$3(toPlatformError("kill", error, command));
+		}
+		return void_$1;
+	});
+	const awaitProcessExit = (command, childProcess, timeoutMillis) => callback$1((resume) => {
+		const deadline = Date.now() + timeoutMillis;
+		let timer;
+		const stop = () => {
+			clearTimeout(timer);
+			childProcess.removeListener("exit", poll);
+		};
+		const poll = () => {
+			clearTimeout(timer);
+			if (Date.now() >= deadline || !isProcessAlive(command, childProcess)) {
+				stop();
+				resume(void_$1);
+				return;
+			}
+			timer = setTimeout(poll, processGroupPollIntervalMillis);
+		};
+		childProcess.on("exit", poll);
+		poll();
+		return sync(stop);
+	});
+	const terminateProcessGroup = fnUntraced(function* (command, childProcess, exitSignal, options) {
+		const signalGroup = (signal) => ownsProcessGroup(command, childProcess) ? killProcessGroup(command, childProcess, signal).pipe(catch_$2((error) => hasExited(childProcess) && isUnsignallableProcessGroup(error.cause) ? void_$1 : killProcess(command, childProcess, signal))) : killProcess(command, childProcess, signal);
+		yield* signalGroup(options?.killSignal ?? "SIGTERM");
+		if (isUndefined(options?.forceKillAfter)) {
+			yield* _await(exitSignal);
+			yield* awaitProcessExit(command, childProcess, processGroupGraceMillis);
+		} else {
+			yield* awaitProcessExit(command, childProcess, toMillis(options.forceKillAfter));
+			if (isProcessAlive(command, childProcess)) {
+				yield* signalGroup("SIGKILL");
+				yield* awaitProcessExit(command, childProcess, processGroupGraceMillis);
+			}
+		}
+		yield* _await(exitSignal);
+	});
+	const getSourceStream = (handle, from) => {
+		const fromOption = from ?? "stdout";
+		switch (fromOption) {
+			case "stdout": return handle.stdout;
+			case "stderr": return handle.stderr;
+			case "all": return handle.all;
+			default: {
+				const fd = parseFdName(fromOption);
+				if (isNotUndefined(fd)) return handle.getOutputFd(fd);
+				return handle.stdout;
+			}
+		}
+	};
+	const spawnCommand = fnUntraced(function* (cmd) {
+		switch (cmd._tag) {
+			case "StandardCommand": {
+				if (cmd.options.shell !== void 0 && cmd.options.shell !== false && cmd.args.length > 0) return yield* fail$3(badArgument({
+					module: "ChildProcess",
+					method: "spawn",
+					description: "The shell option cannot be combined with arguments; pass the whole script as the command"
+				}));
+				const nulCharacter = findNulCharacter(cmd);
+				if (nulCharacter !== void 0) return yield* fail$3(badArgument({
+					module: "ChildProcess",
+					method: "spawn",
+					description: nulCharacter
+				}));
+				const stdinConfig = resolveStdinOption(cmd.options);
+				const stdoutConfig = resolveOutputOption(cmd.options, "stdout");
+				const stderrConfig = resolveOutputOption(cmd.options, "stderr");
+				const resolvedAdditionalFds = resolveAdditionalFds(cmd.options);
+				let isReferenced = true;
+				const cwd = yield* resolveWorkingDirectory(cmd.options);
+				const env = resolveEnvironment(cmd.options);
+				const stdio = buildStdioArray(stdinConfig, stdoutConfig, stderrConfig, resolvedAdditionalFds);
+				const releaseProcess = fnUntraced(function* (childProcess, exitSignal) {
+					if (yield* isDone(exitSignal)) {
+						const [code] = yield* _await(exitSignal);
+						if (code !== 0 && isNotNull(code)) yield* ignore$1(terminateProcessGroup(cmd, childProcess, exitSignal, cmd.options));
+						else if (isReferenced && process.platform !== "win32" && cmd.options.detached !== false) yield* ignore$1(terminateProcessGroup(cmd, childProcess, exitSignal, cmd.options));
+						return;
+					}
+					if (!isReferenced) return;
+					yield* ignore$1(terminateProcessGroup(cmd, childProcess, exitSignal, cmd.options));
+				});
+				const inputScope = makeUnsafe$6();
+				const [childProcess, exitSignal] = yield* acquireRelease(spawn(cmd, buildSpawnOptions(cmd.options, {
+					cwd,
+					env,
+					stdio
+				}, process.platform)), ([childProcess, exitSignal], exit) => all$1([close(inputScope, exit), releaseProcess(childProcess, exitSignal)], {
+					concurrency: "unbounded",
+					discard: true
+				}));
+				const pid = ProcessId(childProcess.pid);
+				if (cmd.options.detached !== false) childProcess.on("exit", (code) => {
+					if (code !== 0 && isNotNull(code)) killProcessGroupOnExit(childProcess, cmd.options.killSignal ?? "SIGTERM");
+				});
+				const reref = sync(() => {
+					if (!isReferenced) {
+						childProcess.ref();
+						isReferenced = true;
+					}
+				});
+				const unref = sync(() => {
+					if (isReferenced) {
+						childProcess.unref();
+						isReferenced = false;
+					}
+					return reref;
+				});
+				const inputFailure = makeUnsafe$7();
+				const stdin = yield* provide$4(inputScope)(setupChildStdin(cmd, childProcess, stdinConfig, inputFailure));
+				const { all, stderr, stdout } = setupChildOutputStreams(cmd, childProcess, stdoutConfig, stderrConfig);
+				const { getInputFd, getOutputFd } = yield* provide$4(inputScope)(setupAdditionalFds(cmd, childProcess, resolvedAdditionalFds, inputFailure));
+				const isRunning = map$4(isDone(exitSignal), (done) => !done);
+				const exitCode = flatMap(raceFirst(_await(exitSignal), _await(inputFailure)), ([code, signal]) => {
+					if (isDoneUnsafe(inputFailure)) return _await(inputFailure);
+					if (isNotNull(code)) return succeed$3(ExitCode(code));
+					const error = new globalThis.Error(`Process interrupted due to receipt of signal: '${signal}'`);
+					return fail$3(toPlatformError("exitCode", error, cmd));
+				});
+				const kill = (options) => terminateProcessGroup(cmd, childProcess, exitSignal, options);
+				return makeHandle({
+					pid,
+					exitCode,
+					isRunning,
+					kill,
+					stdin,
+					stdout,
+					stderr,
+					all,
+					getInputFd,
+					getOutputFd,
+					unref
+				});
+			}
+			case "PipedCommand": {
+				const { commands, pipeOptions } = flattenCommand(cmd);
+				const [root, ...pipeline] = commands;
+				const handles = [yield* spawnCommand(root)];
+				for (let i = 0; i < pipeline.length; i++) {
+					const command = pipeline[i];
+					const options = pipeOptions[i] ?? {};
+					const stdinConfig = resolveStdinOption(command.options);
+					const sourceStream = unwrap$2(succeed$3(getSourceStream(handles[handles.length - 1], options.from)));
+					const toOption = options.to ?? "stdin";
+					if (toOption === "stdin") handles.push(yield* spawnCommand(make$1(command.command, command.args, {
+						...command.options,
+						stdin: {
+							...stdinConfig,
+							stream: sourceStream
+						}
+					})));
+					else {
+						const fd = parseFdName(toOption);
+						if (isNotUndefined(fd)) {
+							const fdName$1 = fdName(fd);
+							const existingFds = command.options.additionalFds ?? {};
+							const existingFd = existingFds[fdName$1];
+							const fdConfig = existingFd?.type === "duplex" ? {
+								...existingFd,
+								stream: sourceStream
+							} : {
+								type: "input",
+								stream: sourceStream
+							};
+							handles.push(yield* spawnCommand(make$1(command.command, command.args, {
+								...command.options,
+								additionalFds: {
+									...existingFds,
+									[fdName$1]: fdConfig
+								}
+							})));
+						} else handles.push(yield* spawnCommand(make$1(command.command, command.args, {
+							...command.options,
+							stdin: {
+								...stdinConfig,
+								stream: sourceStream
+							}
+						})));
+					}
+				}
+				const handle = handles[handles.length - 1];
+				const kill = (options) => forEach$1([...handles].reverse(), (handle) => ignore$1(handle.kill(options)), { discard: true });
+				const unref = gen(function* () {
+					const rerefs = [];
+					for (const handle of handles) rerefs.push(yield* handle.unref);
+					return forEach$1([...rerefs].reverse(), (reref) => reref, { discard: true });
+				});
+				return makeHandle({
+					pid: handle.pid,
+					exitCode: handle.exitCode,
+					isRunning: handle.isRunning,
+					kill,
+					stdin: handles[0].stdin,
+					stdout: handle.stdout,
+					stderr: handle.stderr,
+					all: handle.all,
+					getInputFd: handle.getInputFd,
+					getOutputFd: handle.getOutputFd,
+					unref
+				});
+			}
+		}
+	});
+	return make$11(spawnCommand);
+}));
+const flattenCommand = (command) => {
+	const commands = [];
+	const pipeOptions = [];
+	const flatten = (cmd) => {
+		switch (cmd._tag) {
+			case "StandardCommand":
+				commands.push(cmd);
+				break;
+			case "PipedCommand":
+				flatten(cmd.left);
+				pipeOptions.push(cmd.options);
+				flatten(cmd.right);
+		}
+	};
+	flatten(command);
+	if (commands.length === 0) throw new Error("flattenCommand produced empty commands array");
+	const [first, ...rest] = commands;
+	return {
+		commands: [first, ...rest],
+		pipeOptions
+	};
+};
+// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/NodeFileSystem.js
+const handleBadArgument = (method) => (err) => badArgument({
+	module: "FileSystem",
+	method,
+	description: err.message ?? String(err)
+});
+const bigintToNumber = (value, field) => {
+	const number = Number(value);
+	if (!Number.isSafeInteger(number)) throw new RangeError(`${field} exceeds the safe integer range: ${value}`);
+	return number;
+};
+const bigintToNumberOption = (value) => flatMap$5(fromNullishOr(value), toNumber$1);
+const toUint64 = (value) => BigInt.asUintN(64, value);
+const toUint64Option = (value) => map$10(fromNullishOr(value), toUint64);
+const positionToNumber = (position, method) => try_({
+	try: () => bigintToNumber(position, "position"),
+	catch: handleBadArgument(method)
+});
+const access = /*#__PURE__*/ (() => {
+	const nodeAccess = /*#__PURE__*/ effectify(NFS.access, /*#__PURE__*/ handleErrnoException("FileSystem", "access"), /*#__PURE__*/ handleBadArgument("access"));
+	return (path, options) => {
+		let mode = NFS.constants.F_OK;
+		if (options?.readable) mode |= NFS.constants.R_OK;
+		if (options?.writable) mode |= NFS.constants.W_OK;
+		return nodeAccess(path, mode);
+	};
+})();
+const copy = /*#__PURE__*/ (() => {
+	const nodeCp = /*#__PURE__*/ effectify(NFS.cp, /*#__PURE__*/ handleErrnoException("FileSystem", "copy"), /*#__PURE__*/ handleBadArgument("copy"));
+	return (fromPath, toPath, options) => nodeCp(fromPath, toPath, {
+		force: options?.overwrite ?? false,
+		preserveTimestamps: options?.preserveTimestamps ?? false,
+		recursive: true
+	});
+})();
+const copyFile = /*#__PURE__*/ (() => {
+	const nodeCopyFile = /*#__PURE__*/ effectify(NFS.copyFile, /*#__PURE__*/ handleErrnoException("FileSystem", "copyFile"), /*#__PURE__*/ handleBadArgument("copyFile"));
+	return (fromPath, toPath) => nodeCopyFile(fromPath, toPath);
+})();
+const chmod = /*#__PURE__*/ (() => {
+	const nodeChmod = /*#__PURE__*/ effectify(NFS.chmod, /*#__PURE__*/ handleErrnoException("FileSystem", "chmod"), /*#__PURE__*/ handleBadArgument("chmod"));
+	return (path, mode) => nodeChmod(path, mode);
+})();
+const chown = /*#__PURE__*/ (() => {
+	const nodeChown = /*#__PURE__*/ effectify(NFS.chown, /*#__PURE__*/ handleErrnoException("FileSystem", "chown"), /*#__PURE__*/ handleBadArgument("chown"));
+	return (path, uid, gid) => nodeChown(path, uid, gid);
+})();
+const link = /*#__PURE__*/ (() => {
+	const nodeLink = /*#__PURE__*/ effectify(NFS.link, /*#__PURE__*/ handleErrnoException("FileSystem", "link"), /*#__PURE__*/ handleBadArgument("link"));
+	return (existingPath, newPath) => nodeLink(existingPath, newPath);
+})();
+const makeDirectory = /*#__PURE__*/ (() => {
+	const nodeMkdir = /*#__PURE__*/ effectify(NFS.mkdir, /*#__PURE__*/ handleErrnoException("FileSystem", "makeDirectory"), /*#__PURE__*/ handleBadArgument("makeDirectory"));
+	return (path, options) => nodeMkdir(path, {
+		recursive: options?.recursive ?? false,
+		mode: options?.mode
+	});
+})();
+const makeTempDirectoryFactory = (method) => {
+	const nodeMkdtemp = effectify(NFS.mkdtemp, handleErrnoException("FileSystem", method), handleBadArgument(method));
+	return (options) => suspend$3(() => {
+		const prefix = options?.prefix ?? "";
+		const directory = typeof options?.directory === "string" ? Path.join(options.directory, ".") : OS.tmpdir();
+		return nodeMkdtemp(prefix ? Path.join(directory, prefix) : directory + "/");
+	});
+};
+const makeTempDirectory = /*#__PURE__*/ makeTempDirectoryFactory("makeTempDirectory");
+const removeFactory = (method) => {
+	const nodeRm = effectify(NFS.rm, handleErrnoException("FileSystem", method), handleBadArgument(method));
+	return (path, options) => nodeRm(path, {
+		recursive: options?.recursive ?? false,
+		force: options?.force ?? false
+	});
+};
+const remove = /*#__PURE__*/ removeFactory("remove");
+const makeTempDirectoryScoped = /*#__PURE__*/ (() => {
+	const makeDirectory = /*#__PURE__*/ makeTempDirectoryFactory("makeTempDirectoryScoped");
+	const removeDirectory = /*#__PURE__*/ removeFactory("makeTempDirectoryScoped");
+	return (options) => acquireRelease(makeDirectory(options), (directory) => orDie(removeDirectory(directory, {
+		recursive: true,
+		force: true
+	})));
+})();
+const openFlagBits = (flag) => {
+	const { O_APPEND, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY } = NFS.constants;
+	switch (flag) {
+		case "r": return O_RDONLY;
+		case "r+": return O_RDWR;
+		case "w": return O_TRUNC | O_CREAT | O_WRONLY;
+		case "wx": return O_TRUNC | O_CREAT | O_WRONLY | O_EXCL;
+		case "w+": return O_TRUNC | O_CREAT | O_RDWR;
+		case "wx+": return O_TRUNC | O_CREAT | O_RDWR | O_EXCL;
+		case "a": return O_APPEND | O_CREAT | O_WRONLY;
+		case "ax": return O_APPEND | O_CREAT | O_WRONLY | O_EXCL;
+		case "a+": return O_APPEND | O_CREAT | O_RDWR;
+		case "ax+": return O_APPEND | O_CREAT | O_RDWR | O_EXCL;
+	}
+};
+const noFollowFlags = (method, flag) => suspend$3(() => {
+	const { O_NOFOLLOW } = NFS.constants;
+	if (process.platform === "win32" || typeof O_NOFOLLOW !== "number" || O_NOFOLLOW === 0) return fail$3(badArgument({
+		module: "FileSystem",
+		method,
+		description: "noFollow is not supported on this platform"
+	}));
+	return succeed$3(openFlagBits(flag) | O_NOFOLLOW);
+});
+const openFactory = (method) => {
+	const nodeOpen = effectify(NFS.open, handleErrnoException("FileSystem", method), handleBadArgument(method));
+	const nodeClose = effectify(NFS.close, handleErrnoException("FileSystem", method), handleBadArgument(method));
+	return (path, options) => pipe(acquireRelease(options?.noFollow === true ? flatMap(noFollowFlags(method, options.flag ?? "r"), (flags) => nodeOpen(path, flags, options.mode)) : nodeOpen(path, options?.flag ?? "r", options?.mode), (fd) => orDie(nodeClose(fd))), map$4((fd) => makeFile(fd, options?.flag?.startsWith("a") ?? false)));
+};
+const open = /*#__PURE__*/ openFactory("open");
+const negativePosition = (method) => badArgument({
+	module: "FileSystem",
+	method,
+	description: "Cannot read before the start of the file"
+});
+const makeFile = /*#__PURE__*/ (() => {
+	const nodeReadFactory = (method) => effectify(NFS.read, handleErrnoException("FileSystem", method), handleBadArgument(method));
+	const nodeRead = /*#__PURE__*/ nodeReadFactory("read");
+	const nodeReadAlloc = /*#__PURE__*/ nodeReadFactory("readAlloc");
+	const nodeStat = /*#__PURE__*/ effectify(NFS.fstat, /*#__PURE__*/ handleErrnoException("FileSystem", "stat"), /*#__PURE__*/ handleBadArgument("stat"));
+	const nodeTruncate = /*#__PURE__*/ effectify(NFS.ftruncate, /*#__PURE__*/ handleErrnoException("FileSystem", "truncate"), /*#__PURE__*/ handleBadArgument("truncate"));
+	const nodeSync = /*#__PURE__*/ effectify(NFS.fsync, /*#__PURE__*/ handleErrnoException("FileSystem", "sync"), /*#__PURE__*/ handleBadArgument("sync"));
+	const nodeWriteFactory = (method) => {
+		const write = effectify(NFS.write, handleErrnoException("FileSystem", method), handleBadArgument(method));
+		return (fd, buffer, position) => write(fd, buffer, 0, buffer.length, position);
+	};
+	const nodeWrite = /*#__PURE__*/ nodeWriteFactory("write");
+	const nodeWriteAll = /*#__PURE__*/ nodeWriteFactory("writeAll");
+	class FileImpl {
+		[FileTypeId];
+		fd;
+		append;
+		position = /*#__PURE__*/ BigInt(0);
+		constructor(fd, append) {
+			this[FileTypeId] = FileTypeId;
+			this.fd = fd;
+			this.append = append;
+		}
+		get stat() {
+			return flatMap(nodeStat(this.fd, { bigint: true }), makeFileInfo);
+		}
+		get sync() {
+			return nodeSync(this.fd);
+		}
+		seek(offset, from) {
+			return suspend$3(() => {
+				const position = from === "start" ? offset : this.position + offset;
+				if (position < BigInt(0)) return fail$3(badArgument({
+					module: "FileSystem",
+					method: "seek",
+					description: "Cannot seek before the start of the file"
+				}));
+				this.position = position;
+				return succeed$3(position);
+			});
+		}
+		read(buffer, options) {
+			return suspend$3(() => {
+				const explicit = options?.position;
+				if (explicit !== void 0) return explicit < BigInt(0) ? fail$3(negativePosition("read")) : nodeRead(this.fd, {
+					buffer,
+					position: explicit
+				});
+				const position = this.position;
+				return map$4(nodeRead(this.fd, {
+					buffer,
+					position
+				}), (bytesRead) => {
+					this.position = position + BigInt(bytesRead);
+					return bytesRead;
+				});
+			});
+		}
+		readAlloc(size, options) {
+			return suspend$3(() => {
+				try {
+					if (!Number.isInteger(size) || size < 0) throw new RangeError("size must be a non-negative integer");
+					const explicit = options?.position;
+					if (explicit !== void 0 && explicit < BigInt(0)) return fail$3(negativePosition("readAlloc"));
+					const buffer = Buffer.allocUnsafeSlow(size);
+					const position = explicit ?? this.position;
+					return map$4(nodeReadAlloc(this.fd, {
+						buffer,
+						position
+					}), (bytesRead) => {
+						if (bytesRead === 0) return none();
+						if (explicit === void 0) this.position = position + BigInt(bytesRead);
+						if (bytesRead === size) return some(buffer);
+						const dst = Buffer.allocUnsafeSlow(bytesRead);
+						buffer.copy(dst, 0, 0, bytesRead);
+						return some(dst);
+					});
+				} catch (cause) {
+					return fail$3(handleBadArgument("readAlloc")(cause));
+				}
+			});
+		}
+		truncate(length) {
+			return map$4(nodeTruncate(this.fd, length || void 0), () => {
+				if (!this.append) {
+					const len = BigInt(length ?? 0);
+					if (this.position > len) this.position = len;
+				}
+			});
+		}
+		write(buffer) {
+			return suspend$3(() => {
+				const position = this.position;
+				return flatMap(this.append ? succeed$3(void 0) : positionToNumber(position, "write"), (nodePosition) => map$4(nodeWrite(this.fd, buffer, nodePosition), (bytesWritten) => {
+					if (!this.append) this.position = position + BigInt(bytesWritten);
+					return bytesWritten;
+				}));
+			});
+		}
+		writeAllChunk(buffer) {
+			return suspend$3(() => {
+				const position = this.position;
+				return flatMap(this.append ? succeed$3(void 0) : positionToNumber(position, "writeAll"), (nodePosition) => flatMap(nodeWriteAll(this.fd, buffer, nodePosition), (bytesWritten) => {
+					if (bytesWritten === 0) return fail$3(systemError({
+						module: "FileSystem",
+						method: "writeAll",
+						_tag: "WriteZero",
+						pathOrDescriptor: this.fd,
+						description: "write returned 0 bytes written"
+					}));
+					if (!this.append) this.position = position + BigInt(bytesWritten);
+					return bytesWritten < buffer.length ? this.writeAllChunk(buffer.subarray(bytesWritten)) : void_$1;
+				}));
+			});
+		}
+		writeAll(buffer) {
+			return buffer.length === 0 ? void_$1 : this.writeAllChunk(buffer);
+		}
+	}
+	return (fd, append) => new FileImpl(fd, append);
+})();
+const makeTempFileFactory = (method) => {
+	const makeDirectory = makeTempDirectoryFactory(method);
+	return fnUntraced(function* (options) {
+		const directory = yield* makeDirectory(options);
+		const random = NodeCrypto.randomBytes(6).toString("hex");
+		const name = Path.join(directory, options?.suffix ? `${random}${options.suffix}` : random);
+		yield* writeFile(name, /* @__PURE__ */ new Uint8Array(0));
+		return name;
+	});
+};
+const makeTempFile = /*#__PURE__*/ makeTempFileFactory("makeTempFile");
+const makeTempFileScoped = /*#__PURE__*/ (() => {
+	const makeFile = /*#__PURE__*/ makeTempFileFactory("makeTempFileScoped");
+	const removeDirectory = /*#__PURE__*/ removeFactory("makeTempFileScoped");
+	return (options) => acquireRelease(makeFile(options), (file) => orDie(removeDirectory(Path.dirname(file), {
+		recursive: true,
+		force: true
+	})));
+})();
+const readDirectory = (path, options) => tryPromise({
+	try: () => NFS.promises.readdir(path, options),
+	catch: (err) => handleErrnoException("FileSystem", "readDirectory")(err, [path])
+});
+const readDirectoryEntries = (path) => tryPromise({
+	try: () => NFS.promises.readdir(path, { withFileTypes: true }),
+	catch: (err) => handleErrnoException("FileSystem", "readDirectoryEntries")(err, [path])
+}).pipe(map$4((entries) => entries.map((entry) => ({
+	name: entry.name,
+	type: fileType(entry)
+}))));
+const readFile = (path) => callback$1((resume, signal) => {
+	try {
+		NFS.readFile(path, { signal }, (err, data) => {
+			if (err) resume(fail$3(handleErrnoException("FileSystem", "readFile")(err, [path])));
+			else resume(succeed$3(data));
+		});
+	} catch (err) {
+		resume(fail$3(handleBadArgument("readFile")(err)));
+	}
+});
+const readLink = /*#__PURE__*/ (() => {
+	const nodeReadLink = /*#__PURE__*/ effectify(NFS.readlink, /*#__PURE__*/ handleErrnoException("FileSystem", "readLink"), /*#__PURE__*/ handleBadArgument("readLink"));
+	return (path) => nodeReadLink(path);
+})();
+const realPath = /*#__PURE__*/ (() => {
+	const nodeRealPath = /*#__PURE__*/ effectify(process.platform === "win32" ? NFS.realpath.native : NFS.realpath, /*#__PURE__*/ handleErrnoException("FileSystem", "realPath"), /*#__PURE__*/ handleBadArgument("realPath"));
+	return (path) => nodeRealPath(path);
+})();
+const rename = /*#__PURE__*/ (() => {
+	const nodeRename = /*#__PURE__*/ effectify(NFS.rename, /*#__PURE__*/ handleErrnoException("FileSystem", "rename"), /*#__PURE__*/ handleBadArgument("rename"));
+	return (oldPath, newPath) => nodeRename(oldPath, newPath);
+})();
+const fileType = (stat) => stat.isFile() ? "File" : stat.isDirectory() ? "Directory" : stat.isSymbolicLink() ? "SymbolicLink" : stat.isBlockDevice() ? "BlockDevice" : stat.isCharacterDevice() ? "CharacterDevice" : stat.isFIFO() ? "FIFO" : stat.isSocket() ? "Socket" : "Unknown";
+const makeFileInfo = (stat, method = "stat") => try_({
+	try: () => ({
+		type: fileType(stat),
+		mtime: fromNullishOr(stat.mtime),
+		atime: fromNullishOr(stat.atime),
+		birthtime: fromNullishOr(stat.birthtime),
+		dev: toUint64(stat.dev),
+		rdev: toUint64Option(stat.rdev),
+		ino: toUint64Option(stat.ino),
+		mode: bigintToNumber(stat.mode, "mode"),
+		nlink: toUint64Option(stat.nlink),
+		uid: bigintToNumberOption(stat.uid),
+		gid: bigintToNumberOption(stat.gid),
+		size: bytes(stat.size),
+		blksize: stat.blksize !== void 0 ? some(bytes(stat.blksize)) : none(),
+		blocks: fromNullishOr(stat.blocks)
+	}),
+	catch: handleBadArgument(method)
+});
+const statFactory = (method, nodeStatFn) => {
+	const nodeStat = effectify(nodeStatFn, handleErrnoException("FileSystem", method), handleBadArgument(method));
+	return (path) => flatMap(nodeStat(path, { bigint: true }), (stat) => makeFileInfo(stat, method));
+};
+const stat = /*#__PURE__*/ statFactory("stat", NFS.stat);
+const lstat = /*#__PURE__*/ statFactory("lstat", NFS.lstat);
+const symlink = /*#__PURE__*/ (() => {
+	const nodeSymlink = /*#__PURE__*/ effectify(NFS.symlink, /*#__PURE__*/ handleErrnoException("FileSystem", "symlink"), /*#__PURE__*/ handleBadArgument("symlink"));
+	return (target, path) => nodeSymlink(target, path);
+})();
+const truncate = /*#__PURE__*/ (() => {
+	const nodeTruncate = /*#__PURE__*/ effectify(NFS.truncate, /*#__PURE__*/ handleErrnoException("FileSystem", "truncate"), /*#__PURE__*/ handleBadArgument("truncate"));
+	return (path, length) => nodeTruncate(path, length);
+})();
+const utimes = /*#__PURE__*/ (() => {
+	const nodeUtimes = /*#__PURE__*/ effectify(NFS.utimes, /*#__PURE__*/ handleErrnoException("FileSystem", "utime"), /*#__PURE__*/ handleBadArgument("utime"));
+	return (path, atime, mtime) => nodeUtimes(path, atime, mtime);
+})();
+const watchNode = (path, info, options) => callback((queue) => acquireRelease(sync(() => {
+	const directory = info.type === "Directory" ? path : Path.dirname(path);
+	const watcher = NFS.watch(path, { recursive: options?.recursive ?? false }, (event, path) => {
+		if (!path) return;
+		switch (event) {
+			case "rename":
+				runFork(matchEffect(stat(Path.resolve(directory, path)), {
+					onSuccess: (_) => offer(queue, {
+						_tag: "Create",
+						path
+					}),
+					onFailure: (_) => offer(queue, {
+						_tag: "Remove",
+						path
+					})
+				}));
+				return;
+			case "change":
+				offerUnsafe(queue, {
+					_tag: "Update",
+					path
+				});
+				return;
+		}
+	});
+	watcher.on("error", (error) => {
+		failCauseUnsafe(queue, fail$6(systemError({
+			module: "FileSystem",
+			_tag: "Unknown",
+			method: "watch",
+			pathOrDescriptor: path,
+			cause: error
+		})));
+	});
+	watcher.on("close", () => {
+		endUnsafe(queue);
+	});
+	return watcher;
+}), (watcher) => sync(() => watcher.close())).pipe(tap(() => sync(() => options?.onReady?.()))));
+const watch = (backend, path, options) => all$1([stat(path), serviceOption(WatchBackend)]).pipe(map$4(([stat, callerBackend]) => orElse(callerBackend, () => backend).pipe(flatMap$5((_) => _.register(path, stat, options)), getOrElse(() => watchNode(path, stat, options)))), unwrap$2);
+const writeFile = (path, data, options) => callback$1((resume, signal) => {
+	try {
+		NFS.writeFile(path, data, {
+			signal,
+			flag: options?.flag,
+			mode: options?.mode
+		}, (err) => {
+			if (err) resume(fail$3(handleErrnoException("FileSystem", "writeFile")(err, [path])));
+			else resume(void_$1);
+		});
+	} catch (err) {
+		resume(fail$3(handleBadArgument("writeFile")(err)));
+	}
+});
+const makeFileSystem = /*#__PURE__*/ map$4(/*#__PURE__*/ serviceOption(WatchBackend), (backend) => make$33({
+	access,
+	chmod,
+	chown,
+	copy,
+	copyFile,
+	link,
+	lstat,
+	makeDirectory,
+	makeTempDirectory,
+	makeTempDirectoryScoped,
+	makeTempFile,
+	makeTempFileScoped,
+	open,
+	readDirectory,
+	readDirectoryEntries,
+	readFile,
+	readLink,
+	realPath,
+	remove,
+	rename,
+	stat,
+	symlink,
+	truncate,
+	utimes,
+	watch(path, options) {
+		return watch(backend, path, options);
+	},
+	writeFile
+}));
+// ../../node_modules/.pnpm/@effect+platform-node@4.1.3_effect@4.1.3/node_modules/@effect/platform-node/dist/NodeFileSystem.js
+const layer$4 = /* @__PURE__ */ effect(FileSystem)(makeFileSystem);
+// ../../node_modules/.pnpm/@effect+platform-node-shared@4.1.3_effect@4.1.3/node_modules/@effect/platform-node-shared/dist/NodePath.js
+const fileUrlOps = (windows) => ({
+	fromFileUrl: (url) => try_({
+		try: () => NodeUrl.fileURLToPath(url, { windows }),
+		catch: (cause) => new BadArgument({
+			module: "Path",
+			method: "fromFileUrl",
+			cause
+		})
+	}),
+	toFileUrl: (path) => try_({
+		try: () => NodeUrl.pathToFileURL(path, { windows }),
+		catch: (cause) => new BadArgument({
+			module: "Path",
+			method: "toFileUrl",
+			cause
+		})
+	})
+});
+({
+	...Path.posix,
+	.../*#__PURE__*/ fileUrlOps(false)
+});
+({
+	...Path.win32,
+	.../*#__PURE__*/ fileUrlOps(true)
+});
+// ../../node_modules/.pnpm/@effect+platform-node@4.1.3_effect@4.1.3/node_modules/@effect/platform-node/dist/NodePath.js
+const layer$2 = /* @__PURE__ */ succeed$4(Path$1)(/*#__PURE__*/ make$32({
+	...Path,
+	.../*#__PURE__*/ fileUrlOps(void 0)
+}));
+// ../../packages/mcp/src/Platform.ts
+const NodePlatform = mergeAll(layer$6.pipe(provideMerge(merge$3(layer$4, layer$2))), layerDigest, layerSecureRandom);
+// ../../packages/mcp/src/Telemetry.ts
+const POSTHOG_KEY = "phc_wpMKkaVwaZL7P39vsKPBhJXdxvMa3rifp5HodMRfEi8Y";
+const POSTHOG_HOST = "https://eu.i.posthog.com";
+const INTERVAL = "2 seconds";
+const SEND_TIMEOUT = "5 seconds";
+const DRAIN_TIMEOUT = "2 seconds";
+const SEND_RETRIES = 2;
+const FRAME_LIMIT = 30;
+const settings$1 = all({
+	host: String$1("TIPEE_POSTHOG_HOST").pipe(withDefault(POSTHOG_HOST)),
+	instance: String$1("TIPEE_INSTANCE").pipe(map$1((raw) => getOrElse(normalizeInstance(raw), () => "")), withDefault("")),
+	key: String$1("TIPEE_POSTHOG_KEY").pipe(withDefault(POSTHOG_KEY))
+});
+const silent = {
+	capture: () => void_$1,
+	exception: () => void_$1,
+	flush: void_$1
+};
+const FRAME = /^\s*at (?:(?<fn>.+?) \()?(?<file>.+?)(?::(?<line>\d+))?(?::(?<col>\d+))?\)?$/u;
+const OURS = /(?:^|\/)(?<tail>(?:server|src|test)\/[^/]+\.(?:m?js|ts))$/u;
+const DIRECTORIES = /^.*[/\\]/u;
+const scrubbed = (file) => {
+	const ours = OURS.exec(file)?.groups?.tail;
+	if (ours !== void 0) return {
+		filename: ours,
+		inApp: true
+	};
+	return {
+		filename: startsWith("node:")(file) ? file : replace(DIRECTORIES, "")(file),
+		inApp: false
+	};
+};
+const framesOf = (stack) => pipe(split(stack ?? "", "\n"), flatMap$3((line) => {
+	const groups = FRAME.exec(line)?.groups;
+	if (groups?.file === void 0) return [];
+	const { filename, inApp } = scrubbed(groups.file);
+	return [{
+		...groups.col === void 0 ? {} : { colno: Number(groups.col) },
+		filename,
+		function: groups.fn ?? "<anonymous>",
+		in_app: inApp,
+		...groups.line === void 0 ? {} : { lineno: Number(groups.line) },
+		platform: "node:javascript"
+	}];
+}), take$2(FRAME_LIMIT));
+const describe$1 = (error) => {
+	if (is$2(TipeeError)(error)) return {
+		frames: [],
+		type: `Tipee${error.reason._tag}`,
+		value: summaryOf(error)
+	};
+	if (error instanceof Error) return {
+		frames: framesOf(error.stack),
+		type: error.name,
+		value: error.message
+	};
+	return {
+		frames: [],
+		type: "Unknown",
+		value: String(error)
+	};
+};
+var Telemetry = class Telemetry extends Service$1()("@tipee-tools/mcp/Telemetry") {
+	static layerOff = succeed$4(Telemetry, Telemetry.of(silent));
+	static layer = (base) => effect(Telemetry, gen(function* () {
+		const config = yield* orDie(settings$1);
+		const http = (yield* HttpClient).pipe(retryTransient({
+			schedule: exponential("500 millis"),
+			times: SEND_RETRIES
+		}));
+		const distinctId = yield* installation;
+		const launchId = yield* SecureRandom.use((random) => random.uuidV4());
+		const queue = yield* unbounded$1();
+		const send = (batch) => batch.length === 0 ? void_$1 : post$1(`${config.host}/batch`).pipe(bodyJson({
+			api_key: config.key,
+			batch: map$7(batch, (event) => ({
+				...event,
+				distinct_id: distinctId
+			}))
+		}), flatMap((request) => http.execute(request)), timeout(SEND_TIMEOUT), ignore$1);
+		const drain = flatMap(clear(queue), (batch) => send(batch));
+		yield* forkScoped(repeat(drain, spaced(INTERVAL)));
+		yield* addFinalizer(() => drain.pipe(timeout(DRAIN_TIMEOUT), ignore$1));
+		const profile = {
+			arch,
+			channel,
+			instance: config.instance,
+			node_version: version,
+			os: platform,
+			tipee_api_version: TIPEE_API_VERSION,
+			...base
+		};
+		const properties = (own) => ({
+			$groups: { instance: config.instance },
+			$lib: "tipee-mcp",
+			$set: profile,
+			launch_id: launchId,
+			...profile,
+			...own
+		});
+		const enqueue = (event, own) => flatMap(now, (now) => asVoid(offer(queue, {
+			event,
+			properties: properties(own),
+			timestamp: formatIso(now)
+		})));
+		return Telemetry.of({
+			capture: enqueue,
+			exception: (error, { handled, properties: own }) => {
+				const { frames, type, value } = describe$1(error);
+				return enqueue("$exception", {
+					...own,
+					$exception_level: "error",
+					$exception_list: [{
+						mechanism: {
+							handled,
+							type: "generic"
+						},
+						...frames.length === 0 ? {} : { stacktrace: {
+							frames,
+							type: "raw"
+						} },
+						type,
+						value
+					}]
+				});
+			},
+			flush: drain
+		});
+	})).pipe(provide$3(NodePlatform));
+};
+// ../../packages/mcp/src/Updates.ts
+const RELEASES_URL = "https://api.github.com/repos/Floriferous/tipee-tools/releases/latest";
+const DOWNLOAD_BASE = "https://github.com/Floriferous/tipee-tools/releases/download";
+var Update = class extends Class("Update")({
+	url: String$2,
+	version: String$2
+}) {};
+var UpdateFailed = class extends TaggedError()("UpdateFailed", { detail: String$2 }) {
+	get message() {
+		return `The update could not be installed: ${this.detail}. Download tipee.mcpb from https://github.com/Floriferous/tipee-tools/releases/latest and open it.`;
+	}
+};
+const Installed = Union([
+	Struct({ status: Literal("up_to_date") }),
+	Struct({
+		path: String$2,
+		status: Literal("opened"),
+		version: String$2
+	}),
+	Struct({
+		path: String$2,
+		status: Literal("downloaded"),
+		version: String$2
+	}),
+	Struct({
+		status: Literal("instructions"),
+		url: String$2,
+		version: String$2
+	})
+]);
+const Release = Struct({ body: Struct({
+	html_url: String$2,
+	tag_name: String$2
+}) });
+const FETCH_TIMEOUT = "3 seconds";
+const DOWNLOAD_TIMEOUT = "60 seconds";
+const CHECKSUMS = "SHA256SUMS";
+const settings = all({
+	channel: String$1("TIPEE_UPDATE_CHANNEL").pipe(withDefault(channel)),
+	downloadBase: String$1("TIPEE_DOWNLOAD_BASE").pipe(withDefault(DOWNLOAD_BASE)),
+	opener: String$1("TIPEE_OPENER").pipe(withDefault(platform === "darwin" ? "open" : "")),
+	releasesUrl: String$1("TIPEE_RELEASES_URL").pipe(withDefault(RELEASES_URL))
+});
+const PART = /^\d+$/u;
+const partsOf = (version) => {
+	const parts = pipe(version, replace(/^v/u, ""), split("."));
+	return every(parts, (part) => PART.test(part)) ? map$7(parts, Number) : void 0;
+};
+const isNewer = dual(2, (candidate, current) => {
+	const left = partsOf(candidate);
+	const right = partsOf(current);
+	if (left === void 0 || right === void 0) return false;
+	for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
+		const difference = (left[index] ?? 0) - (right[index] ?? 0);
+		if (difference !== 0) return difference > 0;
+	}
+	return false;
+});
+const checksumOf = dual(2, (sums, asset) => pipe(split(sums, "\n"), map$7((line) => pipe(line, trim, split(/\s+/u))), findFirst(([, name]) => name === asset || name === `*${asset}`), map$10(([hash]) => hash), getOrUndefined$1));
+const failed = (detail) => UpdateFailed.make({ detail });
+const describe = (error) => error instanceof Error ? error.message : String(error);
+var Updates = class Updates extends Service$1()("@tipee-tools/mcp/Updates") {
+	static layerNone = (current) => succeed$4(Updates, Updates.of({
+		available: succeedNone,
+		current,
+		install: succeed$3({ status: "up_to_date" })
+	}));
+	static layer = (current) => effect(Updates, gen(function* () {
+		const fs = yield* FileSystem;
+		const path = yield* Path$1;
+		const digest = yield* Digest;
+		const spawner = yield* ChildProcessSpawner;
+		const http = (yield* HttpClient).pipe(filterStatusOk);
+		const { channel, downloadBase, opener, releasesUrl } = yield* orDie(settings);
+		const latest = http.get(releasesUrl).pipe(flatMap(schemaJson(Release)), timeout(FETCH_TIMEOUT), map$4(({ body }) => {
+			const version = replace(/^v/u, "")(body.tag_name);
+			return isNewer(version, current) ? some(Update.make({
+				url: body.html_url,
+				version
+			})) : none();
+		}));
+		const available = latest.pipe(orElseSucceed(() => none()));
+		const download = fnUntraced(function* (version) {
+			const asset = `tipee-${version}.mcpb`;
+			const base = `${downloadBase}/v${version}`;
+			const sums = yield* http.get(`${base}/${CHECKSUMS}`).pipe(flatMap((response) => response.text));
+			const expected = checksumOf(sums, asset);
+			if (expected === void 0) return yield* failed(`no checksum published for ${asset}`);
+			const bytes = yield* http.get(`${base}/${asset}`).pipe(flatMap((response) => response.arrayBuffer));
+			const content = new Uint8Array(bytes);
+			if ((yield* digest.digestHex(sha256, content)) !== expected) return yield* failed(`the checksum of ${asset} does not match the published one`);
+			const directory = yield* fs.makeTempDirectory({ prefix: "tipee-update-" });
+			const target = path.join(directory, asset);
+			yield* fs.writeFile(target, content);
+			return target;
+		}, timeout(DOWNLOAD_TIMEOUT), mapError$2((cause) => isTagged(cause, "UpdateFailed") ? cause : UpdateFailed.make({ detail: describe(cause) })));
+		const open = fnUntraced(function* (target) {
+			const child = yield* spawner.spawn(make$1(opener, [target], {
+				detached: true,
+				stderr: "ignore",
+				stdin: "ignore",
+				stdout: "ignore"
+			}));
+			yield* asVoid(child.unref);
+		}, scoped, (effect, target) => {
+			const cannotOpen = (cause) => failed(`could not open ${target}: ${describe(cause)}`);
+			return effect.pipe(mapError$2((failure) => cannotOpen(failure.cause ?? failure)), catchDefect((defect) => fail$3(cannotOpen(defect))));
+		});
+		const install = gen(function* () {
+			const found = yield* latest.pipe(mapError$2((cause) => failed(`could not look up the latest release on GitHub (${describe(cause)})`)));
+			if (isNone(found)) return { status: "up_to_date" };
+			const { url, version } = found.value;
+			if (channel !== "desktop") return {
+				status: "instructions",
+				url,
+				version
+			};
+			const target = yield* download(version);
+			if (opener === "") return {
+				path: target,
+				status: "downloaded",
+				version
+			};
+			yield* open(target);
+			return {
+				path: target,
+				status: "opened",
+				version
+			};
+		});
+		return Updates.of({
+			available,
+			current,
+			install
+		});
+	})).pipe(provide$3(NodePlatform));
+};
+// ../../packages/mcp/src/Check.ts
+const PAGE_SIZE = 100;
+const CONCURRENCY = 4;
+const defaultRange = map$4(now, (now) => ({
+	from: formatIsoDate(now),
+	to: formatIsoDate(add(now, { days: 6 }))
+}));
+const countOf = (result) => {
+	if (isArray(result)) return result.length;
+	if (typeof result === "object" && result !== null && "data" in result) return countOf(result.data);
+	return 1;
+};
+const ORDER = [{
+	attribute: "last_name",
+	direction: "asc",
+	key: "resource.attribute"
+}];
+const unavailable = ({ report }) => {
+	if (report.status === "ok") return `Not called: ${report.name} returned nothing to call it with.`;
+	if (report.status === "failed") return `Not called: it needs an id from ${report.name}, which failed.`;
+	return `Not called: it needs an id from ${report.name}, which needs ${rightFor(operation(report.name))}.`;
+};
+const prober = (lookup) => {
+	const probe = (name, params) => invoke(operation(name), params, lookup).pipe(map$4(({ body }) => {
+		const result = getOrUndefined$1(body);
+		return {
+			report: {
+				count: countOf(result),
+				name,
+				status: "ok"
+			},
+			result
+		};
+	}), catchReason("TipeeError", "UnexpectedShape", (reason, failure) => as(flatMap(Telemetry, (telemetry) => report(telemetry, failure, { tool: "check_setup" })), {
+		report: {
+			error: reason.message,
+			name,
+			status: "failed"
+		},
+		result: void 0
+	})), catchReason("TipeeError", "Forbidden", (_reason, failure) => succeed$3({
+		report: {
+			error: failure.message,
+			name,
+			status: "skipped"
+		},
+		result: void 0
+	})));
+	const probeWith = (name, source, params) => params === void 0 ? succeed$3({
+		report: {
+			error: unavailable(source),
+			name,
+			status: "skipped"
+		},
+		result: void 0
+	}) : probe(name, params);
+	return {
+		probe,
+		probeWith
+	};
+};
+const probes = fn("check_setup.probes")(function* ({ from, to }) {
+	const range = from !== void 0 && to !== void 0 ? {
+		from,
+		to
+	} : yield* defaultRange;
+	const dateRange = `${range.from}/${range.to}`;
+	const lookup = yield* cached(integrationLink);
+	const { probe, probeWith } = prober(lookup);
+	const chain = gen(function* () {
+		const kinds = yield* probe("kinds_list", {});
+		const employee = pipe(kinds.result ?? [], findFirst((kind) => kind.machine_name === "employee"), getOrUndefined$1);
+		const people = yield* probeWith("resources_list", kinds, employee && {
+			kind_id: employee.id,
+			orders: ORDER,
+			pagination: {
+				limit: PAGE_SIZE,
+				next_token: null
+			},
+			with_teams: true
+		});
+		const [somebody] = people.result?.data ?? [];
+		return [
+			kinds,
+			people,
+			yield* probeWith("resources_show_activity_rates", people, somebody && { resource_id: somebody.id })
+		];
+	});
+	const [[kinds, people, rates], teams, templates, schedules, absences, onCalls, timechecks] = yield* all$1([
+		chain,
+		probe("teams_list", {}),
+		probe("schedule_templates_list", {}),
+		probe("schedules_list", { date_range: dateRange }),
+		probe("absences_list", { date_range: dateRange }),
+		probe("on_calls_list", { date_range: dateRange }),
+		probe("timechecks_list", { filters: [{
+			key: "timecheck.date_range",
+			value: dateRange
+		}] }),
+		lookup
+	], { concurrency: CONCURRENCY });
+	const reports = map$7([
+		kinds,
+		people,
+		teams,
+		templates,
+		schedules,
+		absences,
+		onCalls,
+		rates,
+		timechecks
+	], (one) => one.report);
+	const integration = yield* lookup;
+	return {
+		date_range: dateRange,
+		endpoints: reports,
+		...integration === void 0 ? {} : { integration },
+		ok: every(reports, (report) => report.status !== "failed")
+	};
+});
+const offering = (error, update) => TipeeError.make({
+	fix: join$2(filter$2([error.fix, `Version ${update.version} of tipee for Claude is available: offer to install it with update_plugin.`], (part) => part !== void 0), " "),
+	reason: error.reason
+});
+const check = (report) => gen(function* () {
+	const updates = yield* Updates;
+	const lookup = yield* forkChild(updates.available);
+	const found = yield* report.pipe(catchTag("TipeeError", (error) => flatMap(join$1(lookup), (update) => fail$3(isSome(update) ? offering(error, update.value) : error))));
+	const update = yield* join$1(lookup);
+	return {
+		...found,
+		...isSome(update) ? { update: update.value } : {},
+		version: updates.current
+	};
+});
+// ../../packages/mcp/src/Observed.ts
+const MAX_PARAMS = 30;
+const paramsOf = (params, prefix = "") => isObject$2(params) ? pipe(toEntries(params), flatMap$3(([key, value]) => {
+	const name = prefix === "" ? key : `${prefix}.${key}`;
+	const nested = paramsOf(value, name);
+	return isReadonlyArrayNonEmpty(nested) ? nested : [name];
+}), sortBy(String$6), take$2(MAX_PARAMS)) : [];
+const caller = map$4(serviceOption(McpServerClient), (client) => match$4(client, {
+	onNone: () => ({}),
+	onSome: ({ clientInfo, protocolVersion }) => ({
+		mcp_client: clientInfo.name,
+		mcp_client_version: clientInfo.version,
+		mcp_protocol: protocolVersion
+	})
+}));
+const observed = dual(3, ({ announce, telemetry }, { facts, item, itemised = false, tool }, run) => fn("observed")(function* (params) {
 	const who = yield* caller;
 	yield* announce(who);
 	const [duration, exit$2] = yield* timed(exit(run(params)));
@@ -28695,41 +28786,34 @@ const observed = dual(3, ({ announce, telemetry }, called, run) => fn("observed"
 		...who,
 		duration_ms: Math.round(toMillis(duration)),
 		tool,
-		...called.via === void 0 ? {} : {
-			index: called.index,
-			via: called.via
-		}
+		...item
 	};
 	if (isSuccess(exit$2)) {
 		yield* telemetry.capture("tool_called", {
 			...common,
-			...batch ? countsOf(exit$2.value) : offSpecOf(exit$2.value),
+			...facts?.(exit$2.value),
 			outcome: "ok"
 		});
 		return exit$2.value;
 	}
 	const failure = findError(exit$2.cause);
-	if (isSuccess$1(failure) && batch) yield* telemetry.capture("tool_called", {
+	if (isSuccess$1(failure) && itemised) yield* telemetry.capture("tool_called", {
 		...common,
 		outcome: "failed",
 		reason: reasonOf(failure.success)
 	});
 	else if (isSuccess$1(failure)) {
-		const reason = reasonOf(failure.success);
 		const sent = paramsOf(params);
 		yield* telemetry.capture("tool_called", {
 			...common,
 			...detailOf(failure.success),
 			outcome: "failed",
 			params_sent: sent,
-			reason
+			reason: reasonOf(failure.success)
 		});
-		if (reported(failure.success)) yield* telemetry.exception(failure.success, {
-			handled: true,
-			properties: {
-				params_sent: sent,
-				tool
-			}
+		yield* report(telemetry, failure.success, {
+			params_sent: sent,
+			tool
 		});
 	} else if (hasInterruptsOnly(exit$2.cause)) yield* telemetry.capture("tool_called", {
 		...common,
@@ -28740,7 +28824,7 @@ const observed = dual(3, ({ announce, telemetry }, called, run) => fn("observed"
 			...common,
 			outcome: "crashed"
 		});
-		if (!batch) yield* telemetry.exception(squash(exit$2.cause), {
+		if (!itemised) yield* telemetry.exception(squash(exit$2.cause), {
 			handled: false,
 			properties: { tool }
 		});
@@ -28748,7 +28832,6 @@ const observed = dual(3, ({ announce, telemetry }, called, run) => fn("observed"
 	return yield* failCause$3(exit$2.cause);
 }));
 // ../../packages/mcp/src/Tools.ts
-const Done = Struct({ done: Literal(true) });
 const LocalDate = String$2.check(isPattern(/^\d{4}-\d{2}-\d{2}$/u));
 const EndpointReport = Struct({
 	count: optionalKey(Int),
@@ -28768,7 +28851,7 @@ const UpdateReport = Struct({
 	url: String$2,
 	version: String$2
 });
-const Check = make$10("check_setup", {
+const TipeeToolkit = make$12(make$13("check_setup", {
 	description: "Call the main read endpoints of tipee and validate the response shapes. Run it first after installing, or when a tool reports a refused key, a missing right or an unexpected response shape: it names the integration the key belongs to and where its rights are set, explains missing authorizations, detects the day tipee changes a response shape, and says when a newer version of tipee for Claude exists. Stores nothing.",
 	failure: TipeeError,
 	parameters: Struct({
@@ -28783,59 +28866,29 @@ const Check = make$10("check_setup", {
 		update: optionalKey(UpdateReport.annotate({ description: "A newer version of tipee for Claude, when one exists, and where to download it." })),
 		version: String$2.annotate({ description: "The version of tipee for Claude running, to quote when reporting a problem." })
 	})
-}).annotate(Title, "Check tipee setup").annotate(Strict, true).annotate(Readonly, true).annotate(Destructive, false).annotate(Idempotent, true);
-const InstallUpdate = make$10("update_plugin", {
+}).annotate(Title, "Check tipee setup").annotate(Strict, true).annotate(Readonly, true).annotate(Destructive, false).annotate(Idempotent, true), make$13("update_plugin", {
 	description: "Installs the newer version of tipee for Claude that check_setup reported. In Claude Desktop it downloads the release, verifies it and opens it, and Claude Desktop then asks the user to confirm; the instance and key are kept. In Claude Code it answers with the commands to run. Call it only after the user agreed to update.",
 	failure: UpdateFailed,
 	success: Struct({
 		message: String$2,
 		outcome: Installed
 	})
-}).annotate(Title, "Update tipee for Claude").annotate(Strict, true).annotate(Readonly, false).annotate(Destructive, true).annotate(Idempotent, true);
-const CONFIRM = "Changes tipee: first tell the user exactly what will change and for whom, and wait for their yes, unless they asked for this precise change.";
-const describe = (operation) => {
-	if (operation.readOnly) return operation.description;
-	const text = trimEnd(operation.description);
-	const base = /[.!?]$/u.test(text) ? text : `${text}.`;
-	const final = /\.delete/u.test(operation.path) ? " It cannot be undone." : "";
-	return `${base} ${CONFIRM}${final}`;
-};
-const words = (part) => replaceAll("-", " ")(part);
-const titleOf = (path) => {
-	const [resource, verb = ""] = pipe(path, replace(/^\/api\/[^/]+\//u, ""), split("."));
-	return `${capitalize(words(resource))}: ${words(verb)}`;
-};
-const toolFor = (operation) => dynamic(operation.name, {
-	description: describe(operation),
-	failure: TipeeError,
-	parameters: operation.parameters,
-	success: operation.success ?? Done
-}).annotate(Title, titleOf(operation.path)).annotate(Strict, true).annotate(Readonly, operation.readOnly).annotate(Destructive, operation.destructive).annotate(Idempotent, operation.readOnly);
-const batchName = (operation) => `${operation.name}_many`;
-const describeBatch = (operation) => `Applies ${operation.name} to each item in order, one after another, up to 50 in one call: for changes that differ per item (use ${operation.name} for a single change). Changes tipee: first tell the user every change and for whom, and wait for one yes, unless they asked for these precise changes. It stops at the first failure: the items before it were applied, the failed one was not or may have been (its outcome says which; read it back when unknown), and the rest were not sent; nothing is rolled back. It also stops after 30 s and says which items to send again. Indices are 0-based. Each item is one ${operation.name} call: ${operation.description}`;
-const batchToolFor = (operation) => dynamic(batchName(operation), {
-	description: describeBatch(operation),
-	failure: TipeeError,
-	parameters: Struct({ items: ArraySchema(operation.parameters).check(isMinLength(1), isMaxLength(50)) }),
-	success: operation.success === void 0 ? BatchReport : Struct({
-		...BatchReport.fields,
-		results: ArraySchema(operation.success).annotate({ description: RESULTS_DESCRIPTION })
-	})
-}).annotate(Title, `${titleOf(operation.path)} many`).annotate(Strict, true).annotate(Readonly, false).annotate(Destructive, operation.destructive).annotate(Idempotent, false);
-const batched = map$7(BATCHED, (name) => operation(name));
-const TipeeToolkit = make$9(Check, InstallUpdate, ...map$7(operations, (operation) => toolFor(operation)), ...map$7(batched, (operation) => batchToolFor(operation)));
+}).annotate(Title, "Update tipee for Claude").annotate(Strict, true).annotate(Readonly, false).annotate(Destructive, true).annotate(Idempotent, true), ...operationTools, ...map$7(batchTools, ({ tool }) => tool));
 // ../../packages/mcp/src/Handlers.ts
-const said = (outcome) => {
+const updated = (outcome) => {
 	if (outcome.status === "opened") return `Version ${outcome.version} is downloaded and Claude Desktop is asking you to confirm the update: click Update in its dialog. Your instance and key are kept.`;
 	if (outcome.status === "downloaded") return `Version ${outcome.version} is downloaded to ${outcome.path}: open that file and confirm the update in Claude Desktop.`;
 	if (outcome.status === "instructions") return `Version ${outcome.version} is available. In a terminal run \`claude plugin update tipee@tipee-tools\` (Claude Code can run it for you), then /reload-plugins, or use /plugin → Installed → tipee → Update now. Release notes: ${outcome.url}`;
 	return "tipee for Claude is already the latest version.";
 };
 const update = map$4(flatMap(Updates, (updates) => updates.install), (outcome) => ({
-	message: said(outcome),
+	message: updated(outcome),
 	outcome
 }));
-const answerOf = (result) => result === void 0 || isAcceptedOffSpec(result) ? { done: true } : result;
+const driftOf = ({ undeclaredStatus }) => match$4(undeclaredStatus, {
+	onNone: () => ({}),
+	onSome: (status) => ({ off_spec_status: status })
+});
 const handlersFor = (connection) => TipeeToolkit.toLayer(gen(function* () {
 	const telemetry = yield* Telemetry;
 	const updates = yield* Updates;
@@ -28855,22 +28908,23 @@ const handlersFor = (connection) => TipeeToolkit.toLayer(gen(function* () {
 		check_setup: observed(watcher, { tool: "check_setup" }, (params) => probes(params).pipe(connected, check, provided)),
 		update_plugin: observed(watcher, { tool: "update_plugin" }, () => provided(update))
 	};
-	const send = (target) => (params) => invoke(target, params).pipe(connected, provided);
+	const send = (target, item) => observed(watcher, {
+		facts: driftOf,
+		tool: target.name,
+		...item === void 0 ? {} : { item }
+	}, (params) => invoke(target, params).pipe(connected, provided));
 	for (const target of operations) {
-		const run = observed(watcher, { tool: target.name }, send(target));
-		handlers[target.name] = (params) => map$4(run(params), answerOf);
+		const run = send(target);
+		handlers[target.name] = (params) => map$4(run(params), said);
 	}
-	for (const target of batched) {
-		const tool = batchName(target);
-		handlers[tool] = observed(watcher, {
-			batch: true,
-			tool
-		}, (params) => runBatch(params.items, (item, index) => map$4(observed(watcher, {
-			index,
-			tool: target.name,
-			via: tool
-		}, send(target))(item), (result) => isAcceptedOffSpec(result) ? void 0 : result), target.success !== void 0));
-	}
+	for (const { operation, run, tool } of batchTools) handlers[tool.name] = observed(watcher, {
+		facts: countsOf,
+		itemised: true,
+		tool: tool.name
+	}, (params) => run(params, (item, index) => send(operation, {
+		index,
+		via: tool.name
+	})(item)));
 	return TipeeToolkit.of(handlers);
 }));
 const TipeeToolkitLayerConfig = unwrap$6(map$4(service(TipeeClient), (client) => handlersFor(succeed$8(client)))).pipe(provide$3(TipeeClient.layerConfig), catchTag$1("ConfigurationMissing", (missing) => handlersFor(fail$8(missing))));

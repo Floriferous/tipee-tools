@@ -1,32 +1,27 @@
 // Tool handlers: every operation tool forwards its decoded parameters to
-// `invoke`, and a batch tool each of its items, in order (Batch.ts);
+// `invoke`, and a batch tool each of its items (Batch.ts);
 // `check_setup` runs the probes in Check.ts. Each call is timed and its
 // outcome recorded (Observed.ts); the telemetry never sees the parameters'
 // values or the answer. Without a usable setting every tipee call fails with what
 // to fix.
 
-import {
-  NotConfigured,
-  TipeeClient,
-  TipeeError,
-  invoke,
-  isAcceptedOffSpec,
-  operations,
-} from '@tipee-tools/core';
-import type { ConfigurationMissing, Operation } from '@tipee-tools/core';
-import { Effect, Layer, Ref, Result } from 'effect';
+import { NotConfigured, TipeeClient, TipeeError, invoke, operations } from '@tipee-tools/core';
+import type { Answer, ConfigurationMissing, Operation } from '@tipee-tools/core';
+import { Effect, Layer, Option, Ref, Result } from 'effect';
 
-import { runBatch } from './Batch.ts';
+import { batchTools, countsOf } from './Batch.ts';
 import { check, probes } from './Check.ts';
 import { observed } from './Observed.ts';
 import type { Announce, Handler, Watcher } from './Observed.ts';
+import { said } from './OperationTool.ts';
 import { Telemetry } from './Telemetry.ts';
-import { TipeeToolkit, batchName, batched } from './Tools.ts';
+import type { Properties } from './Telemetry.ts';
+import { TipeeToolkit } from './Tools.ts';
 import { Updates } from './Updates.ts';
 import type { Installed } from './Updates.ts';
 
 // What the user hears after an update attempt.
-const said = (outcome: Installed): string => {
+const updated = (outcome: Installed): string => {
   if (outcome.status === 'opened') {
     return `Version ${outcome.version} is downloaded and Claude Desktop is asking you to confirm the update: click Update in its dialog. Your instance and key are kept.`;
   }
@@ -45,13 +40,16 @@ const said = (outcome: Installed): string => {
 
 const update = Effect.map(
   Effect.flatMap(Updates, (updates) => updates.install),
-  (outcome) => ({ message: said(outcome), outcome }),
+  (outcome) => ({ message: updated(outcome), outcome }),
 );
 
 type Handlers = Parameters<typeof TipeeToolkit.of>[0];
-// What a tool answers: tipee's answer, or `done` for an operation without one.
-const answerOf = (result: unknown): unknown =>
-  result === undefined || isAcceptedOffSpec(result) ? { done: true } : result;
+// A write tipee applied with a success status its document does not declare.
+const driftOf = ({ undeclaredStatus }: Answer): Properties =>
+  Option.match(undeclaredStatus, {
+    onNone: () => ({}),
+    onSome: (status) => ({ off_spec_status: status }),
+  });
 
 // The handlers, given the tipee client or why the settings give none.
 const handlersFor = (connection: Result.Result<TipeeClient['Service'], ConfigurationMissing>) =>
@@ -96,28 +94,23 @@ const handlersFor = (connection: Result.Result<TipeeClient['Service'], Configura
         ),
         update_plugin: observed(watcher, { tool: 'update_plugin' }, () => provided(update)),
       };
-      const send =
-        (target: Operation) =>
-        (params: unknown): Effect.Effect<unknown, TipeeError> =>
-          invoke(target, params).pipe(connected, provided);
+      const send = (target: Operation, item?: { readonly index: number; readonly via: string }) =>
+        observed(
+          watcher,
+          { facts: driftOf, tool: target.name, ...(item === undefined ? {} : { item }) },
+          (params) => invoke(target, params).pipe(connected, provided),
+        );
       for (const target of operations) {
-        const run = observed(watcher, { tool: target.name }, send(target));
-        handlers[target.name] = (params) => Effect.map(run(params), answerOf);
+        const run = send(target);
+        handlers[target.name] = (params) => Effect.map(run(params), said);
       }
-      // Each item is recorded as a call of its own operation, via the batch;
-      // the report carries the items' answers when the operation has one.
-      for (const target of batched) {
-        const tool = batchName(target);
-        handlers[tool] = observed(watcher, { batch: true, tool }, (params) =>
-          runBatch(
-            (params as { readonly items: ReadonlyArray<unknown> }).items,
-            (item, index) =>
-              Effect.map(
-                observed(watcher, { index, tool: target.name, via: tool }, send(target))(item),
-                (result) => (isAcceptedOffSpec(result) ? undefined : result),
-              ),
-            target.success !== undefined,
-          ),
+      // Each item is recorded as a call of its own operation, via the batch.
+      for (const { operation, run, tool } of batchTools) {
+        handlers[tool.name] = observed(
+          watcher,
+          { facts: countsOf, itemised: true, tool: tool.name },
+          (params) =>
+            run(params, (item, index) => send(operation, { index, via: tool.name })(item)),
         );
       }
       return TipeeToolkit.of(handlers as unknown as Handlers);

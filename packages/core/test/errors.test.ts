@@ -5,7 +5,7 @@ import { describe, expect, it as plain, layer } from '@effect/vitest';
 import { Effect, Schema } from 'effect';
 import { HttpResponse, http } from 'msw/http';
 
-import { fieldsOf } from '../src/Errors.ts';
+import { fieldsOf } from '../src/Fields.ts';
 import { SETTINGS } from '../src/Rights.ts';
 import {
   HTTP_BAD_REQUEST,

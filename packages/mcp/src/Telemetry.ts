@@ -11,7 +11,6 @@
 import { arch, platform, version as nodeVersion } from 'node:process';
 
 import { TIPEE_API_VERSION, TipeeError, normalizeInstance } from '@tipee-tools/core';
-import type { TipeeErrorReason } from '@tipee-tools/core';
 import {
   Array as Arr,
   Config,
@@ -29,6 +28,7 @@ import {
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
+import { summaryOf } from './Failure.ts';
 import { channel, installation } from './Install.ts';
 import { NodePlatform } from './Platform.ts';
 
@@ -145,45 +145,14 @@ export const framesOf = (stack: string | undefined): ReadonlyArray<Frame> =>
     Arr.take(FRAME_LIMIT),
   );
 
-// A tipee failure told without anything tipee answered or anyone wrote: its
-// reason, the HTTP status, and where a schema mismatch or a refusal is
-// (field paths such as [0]["id"] or options.allow_partial, never the values
-// found there).
-const withheld = (reason: TipeeErrorReason): string => {
-  if (reason._tag === 'UnexpectedShape' || reason._tag === 'InvalidRequest') {
-    const paths = new Set(
-      pipe(
-        reason.details,
-        Str.match(/(?<=at )(?:\[[^\]\n]*\])+/gu),
-        Option.getOrElse((): ReadonlyArray<string> => []),
-      ),
-    );
-    const status =
-      reason._tag === 'UnexpectedShape' && reason.status !== undefined
-        ? ` (HTTP ${reason.status})`
-        : '';
-    return paths.size === 0
-      ? `${reason._tag}${status}`
-      : `${reason._tag}${status} at ${Arr.join(paths, ', ')}`;
-  }
-  if (reason._tag === 'Rejected') {
-    const at = reason.fields === undefined ? '' : ` at ${Arr.join(reason.fields, ', ')}`;
-    const code = reason.code === undefined ? '' : `, ${reason.code}`;
-    return `Rejected (HTTP ${reason.status}${code})${at}`;
-  }
-  if (reason._tag === 'Internal') {
-    return reason.message;
-  }
-  return 'status' in reason ? `${reason._tag} (HTTP ${reason.status})` : reason._tag;
-};
-
 // What PostHog's error tracking groups on: a type and a message, plus frames
-// when the error carries a stack worth reading (a TipeeError's does not).
+// when the error carries a stack worth reading (a TipeeError's does not). A
+// tipee failure is told by its safe facts, whoever reports it (Failure.ts).
 const describe = (
   error: unknown,
 ): { readonly type: string; readonly value: string; readonly frames: ReadonlyArray<Frame> } => {
   if (Schema.is(TipeeError)(error)) {
-    return { frames: [], type: `Tipee${error.reason._tag}`, value: withheld(error.reason) };
+    return { frames: [], type: `Tipee${error.reason._tag}`, value: summaryOf(error) };
   }
   if (error instanceof Error) {
     return { frames: framesOf(error.stack), type: error.name, value: error.message };

@@ -3,7 +3,7 @@
 // the next step, with a link into the user's tipee when the fix is a right
 // to tick.
 
-import { Array as Arr, Data, Effect, Option, Predicate, Schema } from 'effect';
+import { Array as Arr, Effect, Option, Schema } from 'effect';
 import { HttpClientError } from 'effect/http';
 
 import { InvalidRequest, TipeeError } from './Errors.ts';
@@ -29,18 +29,16 @@ type ClientError = {
 
 type Method = (request: { readonly payload: unknown }) => Effect.Effect<unknown, ClientError>;
 
-/**
- * A write tipee applied while answering with a success status its document
- * does not declare (200 where it says 204, say): a success, kept apart so the
- * telemetry can tell tipee drifted.
- */
-export class AcceptedOffSpec extends Data.TaggedClass('AcceptedOffSpec')<{
-  readonly status: number;
-}> {}
-
-// Whether a call's answer is a write tipee applied with an undeclared status.
-export const isAcceptedOffSpec = (answer: unknown): answer is AcceptedOffSpec =>
-  Predicate.isTagged(answer, 'AcceptedOffSpec');
+/** What tipee answered to a call it applied. */
+export interface Answer {
+  /** The decoded body; none when tipee answered without one. */
+  readonly body: Option.Option<unknown>;
+  /**
+   * The success status, when tipee's document does not declare it for this
+   * operation (200 where it says 204, say): tipee drifted from its document.
+   */
+  readonly undeclaredStatus: Option.Option<number>;
+}
 
 const HTTP_OK_MIN = 200;
 const HTTP_OK_MAX = 299;
@@ -58,7 +56,7 @@ const undeclaredSuccess = (error: unknown): number | undefined => {
   return status >= HTTP_OK_MIN && status <= HTTP_OK_MAX ? status : undefined;
 };
 
-// The call itself: decoded request in, decoded response out, TipeeError on failure.
+// The call itself: decoded request in, tipee's answer out, TipeeError on failure.
 const call = Effect.fnUntraced(function* (target: Operation, params: unknown) {
   const { api } = yield* TipeeClient;
   // Checked against the document before anything is sent, so a schema
@@ -74,13 +72,20 @@ const call = Effect.fnUntraced(function* (target: Operation, params: unknown) {
     return yield* Effect.die(new Error(`the client has no method for ${target.name}`));
   }
   return yield* method({ payload: params }).pipe(
+    Effect.map((body): Answer => ({
+      body: Option.fromUndefinedOr(body),
+      undeclaredStatus: Option.none(),
+    })),
     Effect.catch((error) => {
       // An operation documented without a body has nothing to misread: any
       // success status means tipee applied it.
       const status = target.success === undefined ? undeclaredSuccess(error) : undefined;
       return status === undefined
         ? Effect.flip(TipeeError.fromCause(error))
-        : Effect.succeed(new AcceptedOffSpec({ status }));
+        : Effect.succeed<Answer>({
+            body: Option.none(),
+            undeclaredStatus: Option.some(status),
+          });
     }),
   );
 });
@@ -89,15 +94,6 @@ const PAGE_SIZE = 100;
 const HTTP_SERVER_ERROR = 500;
 const HTTP_SERVICE_UNAVAILABLE = 503;
 const HTTP_LOOP_DETECTED = 508;
-// Answers a gateway gives for tipee: the request may still be running behind it.
-const GATEWAY_STATUSES = new Set([502, 504]);
-
-// Whether a write that failed this way may still have been applied. tipee
-// guarantees an error status changed nothing; only a lost answer (a timeout,
-// a broken connection) or a gateway's leaves the outcome open.
-export const outcomeUnknown = ({ reason }: TipeeError): boolean =>
-  reason._tag === 'Unreachable' ||
-  (reason._tag === 'UnexpectedStatus' && GATEWAY_STATUSES.has(reason.status));
 
 interface Kind {
   readonly id: string;
@@ -111,15 +107,19 @@ interface Page {
   readonly data: ReadonlyArray<Listed>;
 }
 
+// The body of an operation that always answers with one.
+const read = (name: string, params: unknown) =>
+  Effect.map(call(operation(name), params), ({ body }) => Option.getOrUndefined(body));
+
 // The integrations of the instance, when the key may list them.
 const integrations: Effect.Effect<ReadonlyArray<Listed>, TipeeError, TipeeClient> = Effect.gen(
   function* () {
-    const kinds = (yield* call(operation('kinds_list'), {})) as ReadonlyArray<Kind>;
+    const kinds = (yield* read('kinds_list', {})) as ReadonlyArray<Kind>;
     const kind = Arr.findFirst(kinds, (candidate) => candidate.machine_name === 'integration');
     if (Option.isNone(kind)) {
       return [];
     }
-    const page = (yield* call(operation('resources_list'), {
+    const page = (yield* read('resources_list', {
       kind_id: kind.value.id,
       orders: [{ attribute: 'last_name', direction: 'asc', key: 'resource.attribute' }],
       pagination: { limit: PAGE_SIZE, next_token: null },
@@ -193,9 +193,10 @@ const serverFix = (status: number, target: Operation): string => {
   return `${guarantee}Try again in a moment; run check_setup if it persists.`;
 };
 
-// Node's names for a certificate it does not trust, which is what a network
-// that inspects HTTPS presents.
-const UNTRUSTED_CERTIFICATE = /CERT|SELF_SIGNED|UNABLE_TO_(?:GET|VERIFY)/u;
+// The next step after a write that may have been applied. It is never sent
+// twice (see TipeeClient): only reading it back tells whether it was.
+const READ_BACK =
+  'This write was not sent again, and tipee may have applied it: read it back before sending it again.';
 
 // Adds the next step to a failure: what to retry, or where to fix it.
 const explain = Effect.fnUntraced(function* (
@@ -220,36 +221,32 @@ const explain = Effect.fnUntraced(function* (
         `and re-enter them in ${SETTINGS}.`,
     );
   }
-  if (
-    reason._tag === 'InstanceNotFound' ||
-    (reason._tag === 'Unreachable' && /ENOTFOUND/u.test(reason.description))
-  ) {
+  if (reason._tag === 'InstanceNotFound') {
     return fixed(
       `${instance}.tipee.net does not exist: check the instance name (the subdomain you sign in at) in ${SETTINGS}.`,
     );
   }
-  if (reason._tag === 'Unreachable' && UNTRUSTED_CERTIFICATE.test(reason.description)) {
+  if (reason._tag === 'Unreachable' && reason.blocked === 'certificate') {
     return fixed(
       'Nothing was sent to tipee: this network intercepts HTTPS with a certificate this ' +
         'computer does not trust. Ask IT to install their root certificate or to exempt ' +
         `${instance}.tipee.net; retrying will not help.`,
     );
   }
-  const status = reason._tag === 'UnexpectedStatus' ? reason.status : undefined;
-  // Such a write is never sent twice (see TipeeClient): only reading it
-  // back tells whether it was applied.
-  if (!target.readOnly && outcomeUnknown(failure)) {
-    return fixed(
-      'This write was not retried, and tipee may have applied it before failing: read it back before trying again.',
-    );
+  if (!target.readOnly && failure.outcome === 'unknown') {
+    const next = FIXES[reason._tag];
+    return fixed(next === undefined ? READ_BACK : `${READ_BACK} ${next}`);
   }
+  // A failed lookup lands here too: every *.tipee.net name resolves, so it is
+  // the network that failed, not a mistyped instance.
   if (reason._tag === 'Unreachable') {
+    const unsent = reason.blocked === undefined ? '' : 'Nothing was sent to tipee. ';
     return fixed(
-      `Check the internet connection, or ask IT to allow ${instance}.tipee.net, and try again.`,
+      `${unsent}Check the internet connection, or ask IT to allow ${instance}.tipee.net, and try again.`,
     );
   }
-  if (status !== undefined && status >= HTTP_SERVER_ERROR) {
-    return fixed(serverFix(status, target));
+  if (reason._tag === 'UnexpectedStatus' && reason.status >= HTTP_SERVER_ERROR) {
+    return fixed(serverFix(reason.status, target));
   }
   if (reason._tag === 'Forbidden') {
     return /not activated/iu.test(reason.body)
@@ -262,8 +259,8 @@ const explain = Effect.fnUntraced(function* (
   return fix === undefined ? failure : fixed(fix);
 });
 
-// Calls an operation with a decoded request body and returns the decoded
-// response; a failure comes back explained, with its next step.
+// Calls an operation with a decoded request body and returns tipee's answer;
+// a failure comes back explained, with its next step.
 export const invoke = Effect.fn('invoke')(function* (
   target: Operation,
   params: unknown,
