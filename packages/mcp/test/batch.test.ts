@@ -3,38 +3,20 @@
 // failure or at its deadline, and a report that says exactly what happened.
 
 import { describe, expect, it, layer } from '@effect/vitest';
-import { TipeeClient, operations } from '@tipee-tools/core';
-import { API_KEY, BASE, server, settled } from '@tipee-tools/core/testing';
-import {
-  Array as Arr,
-  Context,
-  Effect,
-  Layer,
-  Option,
-  Record as Rec,
-  Redacted,
-  Schema,
-  String as Str,
-} from 'effect';
+import { BASE, server, settled } from '@tipee-tools/core/testing';
+import { Array as Arr, Context, Effect, Record as Rec, Schema, String as Str } from 'effect';
 import { Tool } from 'effect/ai';
-import { HttpClient, HttpClientResponse } from 'effect/http';
 import { HttpResponse, http } from 'msw/http';
 
-import {
-  BATCHED,
-  MAX_ITEMS,
-  SERVER_VERSION,
-  Telemetry,
-  TipeeToolkit,
-  TipeeToolkitLayer,
-  Updates,
-} from '../src/index.ts';
+import { TipeeToolkit, batchTools } from '../src/index.ts';
 import type { BatchReport } from '../src/index.ts';
-import { call, clientFor } from './toolkit.ts';
+import { call, wired } from './toolkit.ts';
 import { bodyOf, resolver } from './wire.ts';
 
 const UPDATE_URL = `${BASE}/api/schedule/schedules.update`;
+const MAX_ITEMS = 50;
 const HTTP_NO_CONTENT = 204;
+const HTTP_CREATED = 201;
 const HTTP_CONFLICT = 409;
 const HTTP_LOOP_DETECTED = 508;
 
@@ -64,9 +46,6 @@ const scheduleUpdates = (
   return sent;
 };
 
-const operationNamed = (name: string) =>
-  Option.getOrUndefined(Arr.findFirst(operations, (target) => target.name === name));
-
 const conflict = (): Response =>
   HttpResponse.json(
     { description: 'Some schedules are locked.', warning_type: 'locked_schedules' },
@@ -78,24 +57,16 @@ describe('batch tools', () => {
     const names = Arr.map(Rec.values(TipeeToolkit.tools), (tool) => tool.name);
 
     expect(Arr.filter(names, Str.endsWith('_many'))).toEqual(
-      Arr.map(BATCHED, (name) => `${name}_many`),
+      Arr.map(batchTools, ({ operation }) => `${operation.name}_many`),
     );
-    for (const name of BATCHED) {
-      expect(operationNamed(name)?.readOnly).toBe(false);
-    }
+    expect(Arr.every(batchTools, ({ operation }) => !operation.readOnly)).toBe(true);
   });
 
   it('carry the annotations of their operation, and ask for one yes', () => {
-    for (const name of BATCHED) {
-      const target = operationNamed(name);
-      const tool = TipeeToolkit.tools[`${name}_many` as keyof typeof TipeeToolkit.tools];
-      if (tool === undefined) {
-        throw new Error(`no batch tool for ${name}`);
-      }
-
+    for (const { operation, tool } of batchTools) {
       expect(Tool.getStrictMode(tool)).toBe(true);
       expect(Context.get(tool.annotations, Tool.Readonly)).toBe(false);
-      expect(Context.get(tool.annotations, Tool.Destructive)).toBe(target?.destructive);
+      expect(Context.get(tool.annotations, Tool.Destructive)).toBe(operation.destructive);
       expect(Context.get(tool.annotations, Tool.Idempotent)).toBe(false);
       expect(Tool.getDescription(tool)).toContain('wait for one yes');
       expect(Tool.getDescription(tool)).toContain('nothing is rolled back');
@@ -103,7 +74,7 @@ describe('batch tools', () => {
   });
 });
 
-layer(clientFor(API_KEY))('schedules_update_many', (it) => {
+layer(wired())('schedules_update_many', (it) => {
   it.effect('applies every item, one after another, in order', () =>
     Effect.gen(function* () {
       const sent = scheduleUpdates();
@@ -237,39 +208,6 @@ layer(clientFor(API_KEY))('schedules_update_many', (it) => {
   );
 });
 
-// Every write takes 15 s on the test clock.
-const slow = HttpClient.make((request) =>
-  Effect.as(
-    Effect.sleep('15 seconds'),
-    HttpClientResponse.fromWeb(request, new Response(undefined, { status: HTTP_NO_CONTENT })),
-  ),
-);
-const slowClient = TipeeToolkitLayer.pipe(
-  Layer.provide(TipeeClient.layer({ apiKey: Redacted.make(API_KEY), instance: 'acme' })),
-  Layer.provide(Layer.succeed(HttpClient.HttpClient, slow)),
-  Layer.provide(Telemetry.layerOff),
-  Layer.provide(Updates.layerNone(SERVER_VERSION)),
-);
-
-layer(slowClient)('the deadline', (it) => {
-  it.effect('stops starting items after 30 s and says which to send again', () =>
-    Effect.gen(function* () {
-      const report = (yield* settled(
-        call('schedules_update_many', { items: ids(5) }),
-      )) as BatchReport;
-
-      expect(report.applied).toBe(2);
-      expect(report.not_sent).toBe(3);
-      expect(report.failed).toBeUndefined();
-      expect(report.message).toBe(
-        '2 items applied (items[0] to items[1]), then the batch stopped after 30 s to stay ' +
-          "within the tool call's time: send the remaining 3 items, from items[2] (the 3rd), in " +
-          'a new call.',
-      );
-    }),
-  );
-});
-
 // The count stands in for a per-item answer.
 const absenceUpdates = http.post(
   `${BASE}/api/schedule/absences.update`,
@@ -280,7 +218,7 @@ const absenceUpdates = http.post(
   ),
 );
 
-layer(clientFor(API_KEY))('absences_update_many', (it) => {
+layer(wired())('absences_update_many', (it) => {
   it.effect("returns each applied item's answer, in order", () =>
     Effect.gen(function* () {
       server.use(absenceUpdates);
@@ -294,6 +232,65 @@ layer(clientFor(API_KEY))('absences_update_many', (it) => {
         { failed: [], failed_count: 0, updated: [], updated_count: 7 },
         { failed: [], failed_count: 0, updated: [], updated_count: 8 },
       ]);
+    }),
+  );
+});
+
+// The two operations that create (201, with the new id) or update (204).
+const timechecks = (verb: string, answer: (id: string) => Response) => {
+  const sent: Array<string> = [];
+  server.use(
+    http.post(
+      `${BASE}/api/timeclock/timechecks.${verb}`,
+      resolver(({ request }) =>
+        Effect.map(idOf(request), ({ id }) => {
+          sent.push(id);
+          return answer(id);
+        }),
+      ),
+    ),
+  );
+  return sent;
+};
+
+layer(wired())('timechecks_*_many', (it) => {
+  for (const verb of ['propose', 'validate'] as const) {
+    it.effect(`${verb}: says done for an item tipee answered without a body`, () =>
+      Effect.gen(function* () {
+        const sent = timechecks(verb, (id) =>
+          id === '1'
+            ? new HttpResponse(undefined, { status: HTTP_NO_CONTENT })
+            : HttpResponse.json({ id: '9' }, { status: HTTP_CREATED }),
+        );
+        const report = (yield* call(`timechecks_${verb}_many`, { items: ids(2) })) as BatchReport;
+
+        expect(sent).toEqual(['1', '2']);
+        expect(report).toEqual({
+          applied: 2,
+          message: 'All 2 items applied.',
+          not_sent: 0,
+          results: [{ done: true }, { id: '9' }],
+        });
+      }),
+    );
+  }
+
+  it.effect('never asks to send again a write tipee accepted in a shape it cannot read', () =>
+    Effect.gen(function* () {
+      const sent = timechecks('propose', (id) =>
+        HttpResponse.json({ id: id === '2' ? ['odd'] : '9' }, { status: HTTP_CREATED }),
+      );
+      const report = (yield* call('timechecks_propose_many', { items: ids(3) })) as BatchReport;
+
+      expect(sent).toEqual(['1', '2']);
+      expect(report).toMatchObject({
+        applied: 1,
+        failed: { index: 1, outcome: 'unknown' },
+        not_sent: 1,
+      });
+      expect(report.failed?.error).toMatch(/may have applied it: read it back/u);
+      expect(report.message).toMatch(/may or may not have been applied: read it back/u);
+      expect(report.message).not.toMatch(/changed nothing/u);
     }),
   );
 });

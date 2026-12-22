@@ -7,6 +7,7 @@ import type { IntegrationLink, IntegrationLookup, TipeeClient } from '@tipee-too
 import { TipeeError, integrationLink, operation, rightFor, invoke } from '@tipee-tools/core';
 import { Array as Arr, DateTime, Effect, Fiber, Option, pipe } from 'effect';
 
+import { report as reportFailure } from './Failure.ts';
 import { Telemetry } from './Telemetry.ts';
 import type { EndpointReport } from './Tools.ts';
 import { Updates } from './Updates.ts';
@@ -69,18 +70,18 @@ const prober = (
 } => {
   // One report line per endpoint. Shape mismatches are reported as failures,
   // and to the telemetry, since they mean tipee changed; a module that is off
-  // or a missing right is skipped; auth and network errors abort the whole
-  // check so the user sees their explanation once.
+  // or a missing right is skipped; anything else (the key, the network, a
+  // server error) aborts the whole check so the user sees its explanation once.
   const probe = (name: string, params: unknown): Probing =>
     invoke(operation(name), params, lookup).pipe(
-      Effect.map((result): Probe => ({
-        report: { count: countOf(result), name, status: 'ok' },
-        result,
-      })),
+      Effect.map(({ body }): Probe => {
+        const result = Option.getOrUndefined(body);
+        return { report: { count: countOf(result), name, status: 'ok' }, result };
+      }),
       Effect.catchReason('TipeeError', 'UnexpectedShape', (reason, failure) =>
         Effect.as(
           Effect.flatMap(Telemetry, (telemetry) =>
-            telemetry.exception(failure, { handled: true, properties: { tool: 'check_setup' } }),
+            reportFailure(telemetry, failure, { tool: 'check_setup' }),
           ),
           {
             report: { error: reason.message, name, status: 'failed' },

@@ -3,10 +3,11 @@
 // for a strict tool, run the handler, encode the result).
 
 import { TipeeClient } from '@tipee-tools/core';
+import { API_KEY } from '@tipee-tools/core/testing';
 import { Effect, Layer, Option, Redacted, Schema, Stream } from 'effect';
 import { Tool } from 'effect/ai';
 import type { AiError } from 'effect/ai';
-import { FetchHttpClient } from 'effect/http';
+import { FetchHttpClient, HttpClient } from 'effect/http';
 
 import {
   SERVER_VERSION,
@@ -23,12 +24,37 @@ type Tools = (typeof TipeeToolkit)['tools'];
 // toolkit raises when the parameters do not decode.
 export type CallError = Tool.HandlerError<Tools[keyof Tools]> | AiError.AiError;
 
-export const clientFor = (apiKey: string): Layer.Layer<Toolkit> =>
+export interface Wiring {
+  /** The API key the client sends; the fake tipee's own by default. */
+  readonly apiKey?: string;
+  /** What answers the requests: fetch, so the fake tipee, by default. */
+  readonly http?: HttpClient.HttpClient;
+  /** What the launch's release lookup finds: nothing by default. */
+  readonly available?: Updates['Service']['available'];
+  /** Where the telemetry goes: nowhere by default. */
+  readonly telemetry?: Layer.Layer<Telemetry>;
+}
+
+// The toolkit's services over a tipee client, wired for tests.
+export const wired = ({
+  apiKey = API_KEY,
+  available = Effect.succeedNone,
+  http,
+  telemetry = Telemetry.layerOff,
+}: Wiring = {}): Layer.Layer<Toolkit | Telemetry | Updates> =>
   TipeeToolkitLayer.pipe(
     Layer.provide(TipeeClient.layer({ apiKey: Redacted.make(apiKey), instance: 'acme' })),
-    Layer.provide(Telemetry.layerOff),
-    Layer.provide(Updates.layerNone(SERVER_VERSION)),
-    Layer.provide(FetchHttpClient.layer),
+    Layer.provide(
+      http === undefined ? FetchHttpClient.layer : Layer.succeed(HttpClient.HttpClient, http),
+    ),
+    Layer.provideMerge(telemetry),
+    Layer.provideMerge(
+      Layer.succeed(Updates, {
+        available,
+        current: SERVER_VERSION,
+        install: Effect.succeed({ status: 'up_to_date' as const }),
+      }),
+    ),
   );
 
 // Runs a tool as the server does and returns the JSON it would send back.

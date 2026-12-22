@@ -2,20 +2,11 @@
 // answer, once the launch's lookup found a newer version, and once only.
 
 import { describe, expect, it } from '@effect/vitest';
-import { TipeeClient } from '@tipee-tools/core';
-import { API_KEY } from '@tipee-tools/core/testing';
-import { Array as Arr, Deferred, Effect, Layer, Option, Redacted } from 'effect';
+import { Array as Arr, Deferred, Effect, Layer, Option } from 'effect';
 import { McpProtocol, McpTest } from 'effect/ai';
-import { FetchHttpClient } from 'effect/http';
 
-import {
-  NotifiedToolkit,
-  SERVER_VERSION,
-  Telemetry,
-  TipeeToolkitLayer,
-  Update,
-  Updates,
-} from '../src/index.ts';
+import { NotifiedToolkit, Update } from '../src/index.ts';
+import { wired } from './toolkit.ts';
 
 const NEWER = Update.make({ url: 'https://example.test/v99', version: '99.0.0' });
 
@@ -23,20 +14,7 @@ const NEWER = Update.make({ url: 'https://example.test/v99', version: '99.0.0' }
 const clientOf = (released: Deferred.Deferred<boolean>) =>
   McpTest.makeClient(
     NotifiedToolkit.pipe(
-      Layer.provide(TipeeToolkitLayer),
-      Layer.provide(TipeeClient.layer({ apiKey: Redacted.make(API_KEY), instance: 'acme' })),
-      Layer.provide(Telemetry.layerOff),
-      Layer.provide(
-        Layer.succeed(
-          Updates,
-          Updates.of({
-            available: Effect.as(Deferred.await(released), Option.some(NEWER)),
-            current: SERVER_VERSION,
-            install: Effect.succeed({ status: 'up_to_date' as const }),
-          }),
-        ),
-      ),
-      Layer.provide(FetchHttpClient.layer),
+      Layer.provide(wired({ available: Effect.as(Deferred.await(released), Option.some(NEWER)) })),
     ),
     { protocols: [McpProtocol.v2025_11_25] },
   );

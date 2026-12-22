@@ -2,14 +2,12 @@
 // what a skipped or failed endpoint tells the user.
 
 import { describe, expect, layer } from '@effect/vitest';
-import { TipeeClient } from '@tipee-tools/core';
-import { API_KEY, BASE, INTEGRATION_ID, server } from '@tipee-tools/core/testing';
-import { Array as Arr, Effect, Layer, Option, Redacted } from 'effect';
-import { FetchHttpClient } from 'effect/http';
+import { BASE, INTEGRATION_ID, server } from '@tipee-tools/core/testing';
+import { Array as Arr, Effect, Option } from 'effect';
 import { HttpResponse, http } from 'msw/http';
 
-import { SERVER_VERSION, Telemetry, TipeeToolkitLayer, Update, Updates } from '../src/index.ts';
-import { call, clientFor } from './toolkit.ts';
+import { SERVER_VERSION, Update } from '../src/index.ts';
+import { call, wired } from './toolkit.ts';
 import { resolver } from './wire.ts';
 
 const HTTP_FORBIDDEN = 403;
@@ -23,7 +21,7 @@ const withStatus = (endpoints: ReadonlyArray<Endpoint>, status: string) =>
 const names = (endpoints: ReadonlyArray<Endpoint>) =>
   Arr.map(endpoints, (endpoint) => endpoint.name);
 
-layer(clientFor(API_KEY))('check_setup', (it) => {
+layer(wired())('check_setup', (it) => {
   it.effect('reports every probed endpoint ok, over the coming week by default', () =>
     Effect.gen(function* () {
       const report = (yield* call('check_setup', {})) as {
@@ -218,25 +216,12 @@ layer(clientFor(API_KEY))('check_setup', (it) => {
   );
 });
 
-// A newer release on offer, for a key that is right or wrong.
-const offered = (apiKey: string) =>
-  TipeeToolkitLayer.pipe(
-    Layer.provide(TipeeClient.layer({ apiKey: Redacted.make(apiKey), instance: 'acme' })),
-    Layer.provide(Telemetry.layerOff),
-    Layer.provide(
-      Layer.succeed(Updates, {
-        available: Effect.succeedSome(
-          Update.make({ url: 'https://github.test/tag/v9.9.9', version: '9.9.9' }),
-        ),
-        current: SERVER_VERSION,
-        install: Effect.succeed({ status: 'up_to_date' as const }),
-      }),
-    ),
-    Layer.provide(FetchHttpClient.layer),
-  );
+const available = Effect.succeedSome(
+  Update.make({ url: 'https://github.test/tag/v9.9.9', version: '9.9.9' }),
+);
 
 describe('check_setup with a newer release', () => {
-  layer(offered(API_KEY))((it) => {
+  layer(wired({ available }))((it) => {
     it.effect('reports it alongside the endpoints', () =>
       Effect.gen(function* () {
         const report = (yield* call('check_setup', {})) as { update?: { version: string } };
@@ -246,7 +231,7 @@ describe('check_setup with a newer release', () => {
     );
   });
 
-  layer(offered('wrong'))((it) => {
+  layer(wired({ apiKey: 'wrong', available }))((it) => {
     // A release may fix what makes every call fail.
     it.effect('offers it when the check aborts', () =>
       Effect.gen(function* () {

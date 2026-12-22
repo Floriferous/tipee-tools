@@ -1,41 +1,45 @@
-// Shared by the telemetry tests: a Telemetry that keeps what it is given,
-// and the toolkit over the fake tipee recording into it.
+// Shared by the telemetry tests: the toolkit over the fake tipee, with a
+// telemetry that keeps what it is given.
 
-import { TipeeClient } from '@tipee-tools/core';
-import { API_KEY } from '@tipee-tools/core/testing';
-import { Array as Arr, Effect, Layer, Redacted } from 'effect';
-import { FetchHttpClient } from 'effect/http';
+import { Array as Arr, Effect, Layer } from 'effect';
+import type { Scope } from 'effect';
 
-import { SERVER_VERSION, Telemetry, TipeeToolkitLayer, Updates } from '../src/index.ts';
+import { Telemetry } from '../src/index.ts';
+import { wired } from './toolkit.ts';
 
 export interface Recorded {
   readonly event: string;
   readonly properties: Record<string, unknown>;
 }
-export const recorded: Array<Recorded> = [];
-const recording = Layer.succeed(Telemetry, {
-  capture: (event, properties) =>
-    Effect.sync(() => {
-      recorded.push({ event, properties: { ...properties } });
-    }),
-  exception: (error, { handled, properties }) =>
-    Effect.sync(() => {
-      recorded.push({
-        event: '$exception',
-        properties: { ...properties, handled, message: String(error) },
-      });
-    }),
-  flush: Effect.void,
-});
-// What a call recorded, without the session event of whichever call came first.
-export const recordedCalls = (): ReadonlyArray<Recorded> =>
+
+// Runs a test on a toolkit of its own, so its first call is the session's
+// first, with the events recorded so far.
+export const recording = <A, E, R>(
+  test: (recorded: ReadonlyArray<Recorded>) => Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, Exclude<R, Layer.Success<ReturnType<typeof wired>>> | Scope.Scope> =>
+  Effect.gen(function* () {
+    const recorded: Array<Recorded> = [];
+    const telemetry = Layer.succeed(Telemetry, {
+      capture: (event, properties) =>
+        Effect.sync(() => {
+          recorded.push({ event, properties: { ...properties } });
+        }),
+      exception: (error, { handled, properties }) =>
+        Effect.sync(() => {
+          recorded.push({
+            event: '$exception',
+            properties: { ...properties, handled, message: String(error) },
+          });
+        }),
+      flush: Effect.void,
+    });
+    const services = yield* Layer.build(wired({ telemetry }));
+    return yield* Effect.provideContext(test(recorded), services);
+  });
+
+// The events about calls, without the session's.
+export const callsIn = (recorded: ReadonlyArray<Recorded>): ReadonlyArray<Recorded> =>
   Arr.filter(recorded, (entry) => entry.event !== 'session_started');
 // The events of these entries, in order.
 export const eventsOf = (entries: ReadonlyArray<Recorded>): ReadonlyArray<string> =>
   Arr.map(entries, (entry) => entry.event);
-export const recordingClient = TipeeToolkitLayer.pipe(
-  Layer.provide(TipeeClient.layer({ apiKey: Redacted.make(API_KEY), instance: 'acme' })),
-  Layer.provide(recording),
-  Layer.provide(Updates.layerNone(SERVER_VERSION)),
-  Layer.provide(FetchHttpClient.layer),
-);

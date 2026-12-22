@@ -1,6 +1,6 @@
 // `pnpm spec:refresh`: brings the vendored OpenAPI document up to tipee's
 // newest stable version, regenerates the client and the plugin bundle, and
-// prints what changed. It only rewrites files of this checkout, so it is safe
+// prints what changed (change.ts). It only rewrites files of this checkout, so it is safe
 // to run locally; review the diff, or throw it away. The summary says which
 // release it calls for (major when an operation disappeared, minor when one
 // was added, patch otherwise); with --bump it also moves the version to it,
@@ -16,7 +16,6 @@ import {
   Option,
   Order,
   Path,
-  Record as Rec,
   Schema as Codec,
   Stdio,
   Stream,
@@ -26,17 +25,10 @@ import { Command, Flag } from 'effect/cli';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
-import {
-  SpecError,
-  decodeDocument,
-  specDirectory,
-  toolName,
-  toolRoutes,
-  vendored,
-} from './spec.ts';
-import type { Document } from './spec.ts';
+import { DOCS, bumped, compare, describe } from './change.ts';
+import type { Level } from './change.ts';
+import { SpecError, decodeDocument, specDirectory, vendored } from './spec.ts';
 
-const DOCS = 'https://api.tipee.ch';
 const repository = Path.Path.useSync((path) => path.join(import.meta.dirname, '..', '..', '..'));
 const json = Codec.encodeEffect(Codec.fromJsonString(Codec.Unknown));
 
@@ -106,33 +98,6 @@ const latestVersion = Effect.fn('latestVersion')(function* (pinned: string) {
   return latest.value;
 });
 
-// What changed between two documents: operations by tool name, schemas by name.
-const compare = Effect.fn('compare')(function* (before: Document, after: Document) {
-  const tools = (document: Document): Set<string> =>
-    new Set(Arr.map(toolRoutes(document), toolName));
-  const added = Arr.filter([...tools(after)], (name) => !tools(before).has(name));
-  const removed = Arr.filter([...tools(before)], (name) => !tools(after).has(name));
-  const schemas = {
-    added: [] as Array<string>,
-    changed: [] as Array<string>,
-    removed: Arr.filter(
-      Rec.keys(before.components.schemas),
-      (name) => after.components.schemas[name] === undefined,
-    ),
-  };
-  for (const [name, schema] of Rec.toEntries(after.components.schemas)) {
-    const previous = before.components.schemas[name];
-    if (previous === undefined) {
-      schemas.added.push(name);
-    } else if ((yield* json(previous)) !== (yield* json(schema))) {
-      schemas.changed.push(name);
-    }
-  }
-  return { added, removed, schemas };
-});
-
-// The plugin version a reviewer merges: tool names are the public surface, so
-// a removed or renamed operation needs a major version, which a person decides.
 // The version lives in plugin.json, SERVER_VERSION and the marketplace ref (see version.test.ts).
 const manifest = Path.Path.useSync((path) =>
   path.join(import.meta.dirname, '../../../plugins/tipee/.claude-plugin/plugin.json'),
@@ -146,13 +111,12 @@ const pluginVersion = Effect.gen(function* () {
   )(text);
   return version;
 });
-const bump = Effect.fn('bump')(function* (minor: boolean) {
+const bump = Effect.fn('bump')(function* (level: Level) {
   const path = yield* Path.Path;
   const directory = yield* repository;
   const current = yield* pluginVersion;
   const file = yield* manifest;
-  const [major, minorVersion = 0, patch = 0] = Arr.map(Str.split('.')(current), Number);
-  const next = minor ? `${major}.${minorVersion + 1}.0` : `${major}.${minorVersion}.${patch + 1}`;
+  const next = bumped(current, level);
   yield* rewrite(file, `"version": "${current}"`, `"version": "${next}"`);
   yield* rewrite(
     path.join(directory, 'packages', 'mcp', 'src', 'Server.ts'),
@@ -166,14 +130,6 @@ const bump = Effect.fn('bump')(function* (minor: boolean) {
   );
   return `${current} → ${next}`;
 });
-
-const list = (names: ReadonlyArray<string>): string =>
-  names.length === 0
-    ? 'none'
-    : Arr.join(
-        Arr.map(names, (name) => `\`${name}\``),
-        ', ',
-      );
 
 const refresh = Effect.fn('refresh')(function* (options: {
   readonly bump: boolean;
@@ -196,15 +152,13 @@ const refresh = Effect.fn('refresh')(function* (options: {
         SpecError.make({ message: `${source} declares version ${document.info.version}` }),
     ),
   );
-  const moved = latest !== pinned;
-  const changed = moved || (yield* json(after)) !== (yield* json(before));
-  const { added, removed, schemas } = yield* compare(before, after);
+  const change = yield* compare(before, after);
 
   // Writes the new document, moves the version when asked, then regenerates
   // the client and rebuilds the bundle; returns the version change, if any.
   const update = Effect.gen(function* () {
     yield* fs.writeFileString(path.join(specs, `tipee-${latest}.json`), downloaded);
-    if (moved) {
+    if (change.moved) {
       yield* fs.remove(vendoredFile);
       yield* rewrite(
         path.join(checkout, 'packages', 'core', 'src', 'TipeeClient.ts'),
@@ -218,56 +172,22 @@ const refresh = Effect.fn('refresh')(function* (options: {
         `tipee API ${latest}`,
       );
     }
-    const bumped = options.bump ? yield* bump(added.length > 0) : undefined;
+    const version = yield* options.bump ? Effect.asSome(bump(change.level)) : Effect.succeedNone;
     yield* run('pnpm', ['exec', 'oxfmt', specs]);
     yield* run('pnpm', ['generate']);
     yield* run('pnpm', ['build']);
-    return bumped;
+    return version;
   });
-  const version = changed ? yield* update : undefined;
+  const version = change.changed ? yield* update : Option.none<string>();
 
-  // The release a change calls for: tool names are the public surface.
-  let level = 'patch';
-  if (removed.length > 0) {
-    level = 'major';
-  } else if (added.length > 0) {
-    level = 'minor';
-  }
-
-  const title = moved ? `Move to tipee API ${latest}` : `Refresh the tipee API ${latest} document`;
-  const body = Arr.join(
-    [
-      moved
-        ? `tipee released API ${latest}; this moves the tools from ${pinned}. tipee supports ` +
-          `${pinned} for at least 6 months after ${latest}'s release: merge within that window.`
-        : `tipee changed its ${latest} document in place.`,
-      `Changelog: ${DOCS}/changelog/${latest}/changelog.md`,
-      ...(removed.length > 0
-        ? [
-            '> [!WARNING]\n> Operations disappeared or were renamed. Tool names are the public ' +
-              'surface: this needs a major version, chosen by a person before merging.',
-          ]
-        : []),
-      `### Operations\n\n- Added: ${list(added)}\n- Removed: ${list(removed)}`,
-      `### Schemas\n\n- Added: ${list(schemas.added)}\n- Removed: ${list(schemas.removed)}\n` +
-        `- Changed: ${list(schemas.changed)}`,
-      version === undefined
-        ? `### Release\n\nMerging this ships nothing: it goes out with the next release, ` +
-          `which it makes at least a ${level} version.`
-        : `### Version\n\n${version}`,
-      'Read the diff of `packages/core/src/generated/TipeeApi.ts`: a patch in ' +
-        '`packages/core/scripts/generate.ts` may need to follow, or to go once tipee fixed what it worked around.',
-    ],
-    '\n\n',
-  );
-
-  yield* Console.log(changed ? `# ${title}\n\n${body}` : `tipee API ${pinned} is current.`);
+  const { body, branch, title } = describe(change, version);
+  yield* Console.log(change.changed ? `# ${title}\n\n${body}` : `tipee API ${pinned} is current.`);
   if (Option.isSome(options.report)) {
     const report = yield* json({
       body,
-      branch: moved ? `spec-move-${latest}` : 'spec-refresh',
-      changed,
-      needs_major: removed.length > 0,
+      branch,
+      changed: change.changed,
+      needs_major: change.level === 'major',
       title,
     });
     yield* fs.writeFileString(options.report.value, report);

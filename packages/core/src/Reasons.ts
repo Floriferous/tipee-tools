@@ -121,7 +121,7 @@ export class UnexpectedStatus extends Schema.TaggedError<
 /**
  * The response did not match the schema generated from tipee's OpenAPI
  * document. tipee did accept the request, so a write may well have gone
- * through: the message says so.
+ * through (see `outcomeOf`).
  */
 export class UnexpectedShape extends Schema.TaggedError<
   UnexpectedShape,
@@ -134,7 +134,7 @@ export class UnexpectedShape extends Schema.TaggedError<
   public override get message(): string {
     return (
       'tipee accepted the request but answered with a shape that does not match its API ' +
-      `description (a write may still have gone through; read it back to be sure):\n${this.details}`
+      `description:\n${this.details}`
     );
   }
 }
@@ -175,6 +175,11 @@ export class Unreachable extends Schema.TaggedError<
   Unreachable,
   { readonly brand: unique symbol }
 >()('Unreachable', {
+  /**
+   * What stopped the connection before anything could be sent, when known: the
+   * name lookup failed, or the network presents a certificate Node does not trust.
+   */
+  blocked: Schema.optionalKey(Schema.Literals(['certificate', 'lookup'])),
   description: Schema.String,
 }) {
   public override get message(): string {
@@ -225,3 +230,43 @@ export const TipeeErrorReason = Schema.Union([
   Internal,
 ]);
 export type TipeeErrorReason = typeof TipeeErrorReason.Type;
+
+/**
+ * What a failed call did in tipee. `not_applied`: nothing changed. `unknown`:
+ * a write may have been applied, and only reading it back tells.
+ */
+export type Outcome = 'not_applied' | 'unknown';
+
+// Answers a gateway gives for tipee: the request may still be running behind it.
+const GATEWAY_STATUSES = new Set([502, 504]);
+
+// Every reason's outcome, but for the exceptions `outcomeOf` makes. tipee
+// guarantees that an error status changed nothing; what leaves the outcome
+// open is an answer lost on the way (a timeout, a broken connection), one that
+// says yes in a shape we cannot read, and a failure of our own at an unknown
+// point.
+const OUTCOMES: Record<TipeeErrorReason['_tag'], Outcome> = {
+  ApiKeyRejected: 'not_applied',
+  Forbidden: 'not_applied',
+  InstanceNotFound: 'not_applied',
+  Internal: 'unknown',
+  InvalidRequest: 'not_applied',
+  NotConfigured: 'not_applied',
+  NotFound: 'not_applied',
+  RateLimited: 'not_applied',
+  Rejected: 'not_applied',
+  RightsMissing: 'not_applied',
+  UnexpectedShape: 'unknown',
+  UnexpectedStatus: 'not_applied',
+  Unreachable: 'unknown',
+};
+
+// The one place that decides whether a failed call may have changed something.
+export const outcomeOf = (reason: TipeeErrorReason): Outcome => {
+  if (reason._tag === 'Unreachable' && reason.blocked !== undefined) {
+    return 'not_applied';
+  }
+  return reason._tag === 'UnexpectedStatus' && GATEWAY_STATUSES.has(reason.status)
+    ? 'unknown'
+    : OUTCOMES[reason._tag];
+};

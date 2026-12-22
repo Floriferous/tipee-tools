@@ -48,7 +48,7 @@ const MILLIS_PER_SECOND = 1000;
 // the agent hears what happened instead of a generic error: one attempt, and
 // all of them with their backoff (four slow server errors would take 80 s).
 const ATTEMPT_TIMEOUT_SECONDS = 20;
-const CALL_TIMEOUT_SECONDS = 50;
+export const CALL_TIMEOUT_SECONDS = 50;
 
 // A timeout whose message says how long tipee was given.
 const within = (

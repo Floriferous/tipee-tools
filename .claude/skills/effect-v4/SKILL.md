@@ -34,8 +34,8 @@ Effect's own agent docs shipped beside them:
   hand-written object tests: `failure._tag === 'TipeeError'`,
   `Predicate.isTagged(x, 'UpdateFailed')`, `Predicate.hasProperty`,
   `Predicate.isObject`, and `Schema.is(TipeeError)` where the value is
-  `unknown` and the class must be narrowed. A success marker is a
-  `Data.TaggedClass` with a guard (`AcceptedOffSpec`, `isAcceptedOffSpec`).
+  `unknown` and the class must be narrowed. What an answer says besides its
+  body is a typed field (`Answer` in `Invoke.ts`), never a marker value.
 - Services: `class X extends Context.Service<X, { … }>()("@tipee-tools/core/X") {}`
   with `static readonly layer = Layer.effect(X, Effect.gen(…))` returning
   `X.of({ … })`. Config-driven layers use `Layer.unwrap` (see `TipeeClient.layerConfig`).

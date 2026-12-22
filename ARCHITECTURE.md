@@ -12,7 +12,7 @@ tipee-tools/
 ├── packages/
 │   ├── core/                      # generated HttpApi, TipeeClient, operation catalogue, errors, test kit
 │   │   ├── spec/                  # tipee's OpenAPI document, one pinned version
-│   │   └── scripts/               # generate.ts (patch + generate), refresh.ts (pnpm spec:refresh), spec.ts
+│   │   └── scripts/               # generate.ts (patch + generate), refresh.ts (pnpm spec:refresh), change.ts, spec.ts
 │   └── mcp/                       # toolkit, handlers, check, updates, telemetry, stdio server
 ├── plugins/
 │   └── tipee/                     # the plugin, also workspace package @tipee-tools/plugin
@@ -53,7 +53,8 @@ destructive by its verb. The few operations agents edit in bulk also get a
 one call, stopped at the first failure or after 30 s, with a report of what
 was applied, what failed and what was not sent. tipee has no batch endpoint
 or transaction, but each request is atomic, so that report is exact; an item
-whose answer was lost is reported as `unknown`, to read back. Wherever the
+whose answer was lost or cannot be read is reported as `unknown`, to read
+back. Wherever the
 document disagrees with tipee or with what Claude needs, the fix is a JSON
 Patch in `packages/core/scripts/generate.ts`,
 nowhere else; granting and revoking roles, forcing a password change and

@@ -2,8 +2,8 @@ name: Spec refresh
 
 # Every Monday morning (UTC), brings tipee's OpenAPI document up to date with
 # `pnpm spec:refresh` and, when anything changed, opens or updates one PR with
-# the summary as its body and the version bumped. That PR is the alert: review
-# the summary and the diff, and merge, which releases it. A broken run is
+# the summary as its body. That PR is the alert: review the summary and the
+# diff, and merge, which ships nothing until the next release. A broken run is
 # reported by GitHub's failure email.
 on:
   schedule:

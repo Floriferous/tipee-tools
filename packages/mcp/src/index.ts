@@ -3,7 +3,8 @@
 // telemetry, updates, and the install channel.
 
 export * from './Handlers.ts';
-export * from './Batch.ts';
+export { batchTools } from './Batch.ts';
+export type { BatchReport } from './Batch.ts';
 export * from './Install.ts';
 export * from './Notice.ts';
 export * from './Prompts.ts';

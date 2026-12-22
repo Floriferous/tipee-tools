@@ -3,8 +3,6 @@
 // tipee's code and the names (never the values) of the fields concerned and
 // of the parameters sent; a batch item also names its batch and position.
 
-import { isAcceptedOffSpec } from '@tipee-tools/core';
-import type { TipeeError } from '@tipee-tools/core';
 import {
   Array as Arr,
   Cause,
@@ -21,16 +19,11 @@ import {
 import { McpSchema } from 'effect/ai';
 import { dual } from 'effect/Function';
 
-import type { BatchReport } from './Batch.ts';
+import { detailOf, reasonOf, report } from './Failure.ts';
+import type { Failure } from './Failure.ts';
 import type { Properties, Sink } from './Telemetry.ts';
-import type { UpdateFailed } from './Updates.ts';
 
-export type Failure = TipeeError | UpdateFailed;
 export type Handler = (params: unknown) => Effect.Effect<unknown, Failure>;
-
-// The tag telemetry files a failure under.
-const reasonOf = (failure: Failure): string =>
-  failure._tag === 'TipeeError' ? failure.reason._tag : failure._tag;
 
 // The parameter names a call was sent with, nested ones as paths
 // (`options.allow_partial`), never their values: with the fields tipee
@@ -49,37 +42,6 @@ const paramsOf = (params: unknown, prefix = ''): ReadonlyArray<string> =>
         Arr.take(MAX_PARAMS),
       )
     : [];
-
-// What else a refusal says about its cause: the HTTP status, tipee's own
-// constant for it (such as OVERLAPPING) and the fields it names. None
-// carries anything a user wrote.
-const detailOf = (failure: Failure): Properties => {
-  if (failure._tag !== 'TipeeError') {
-    return {};
-  }
-  const { reason } = failure;
-  if (reason._tag === 'Rejected') {
-    return { error_code: reason.code, error_fields: reason.fields, http_status: reason.status };
-  }
-  if (reason._tag === 'UnexpectedShape') {
-    return { http_status: reason.status };
-  }
-  return reason._tag === 'UnexpectedStatus' ? { http_status: reason.status } : {};
-};
-
-// A write tipee applied with a success status its document does not declare.
-const offSpecOf = (value: unknown): Properties =>
-  isAcceptedOffSpec(value) ? { off_spec_status: value.status } : {};
-
-// Failures that may mean a bug here or a change at tipee rather than a user's
-// mistake, each worth an error-tracking issue of its own.
-const REPORTED = new Set(['UnexpectedShape', 'UnexpectedStatus', 'InvalidRequest', 'Internal']);
-// Refused as invalid: an agent's mistake, or a rule tipee added.
-const INVALID_STATUSES = new Set([400, 422]);
-const reported = (failure: Failure): boolean =>
-  failure._tag === 'TipeeError' &&
-  (REPORTED.has(failure.reason._tag) ||
-    (failure.reason._tag === 'Rejected' && INVALID_STATUSES.has(failure.reason.status)));
 
 // Which client is calling, for the record: Claude Desktop, Claude Code…
 const caller: Effect.Effect<Properties> = Effect.map(
@@ -103,46 +65,35 @@ export interface Watcher {
   readonly announce: Announce;
 }
 
-/**
- * The tool a call is recorded under. An item of a batch also names the batch
- * tool (`via`) and its position; a batch's own call carries its counts, and
- * leaves the failure's details and error report to the item that failed.
- */
-type Called =
-  | { readonly tool: string; readonly via?: undefined }
-  | { readonly tool: string; readonly via: string; readonly index: number }
-  | { readonly tool: string; readonly via?: undefined; readonly batch: true };
+/** The tool a call is recorded under, and what its event says besides. */
+export interface Called<A> {
+  readonly tool: string;
+  /** For an item of a batch: the batch tool, and the item's position. */
+  readonly item?: { readonly index: number; readonly via: string };
+  /**
+   * For a call made of calls recorded on their own (a batch): a failure's
+   * details and error report are left to the one that failed.
+   */
+  readonly itemised?: boolean;
+  /** What to record of a success. */
+  readonly facts?: (value: A) => Properties;
+}
 
-// How a batch ended: by a failed item (outcome known or not), at its
-// deadline, or not at all.
-const stoppedBy = (report: BatchReport): string | undefined => {
-  if (report.failed !== undefined) {
-    return `failure_${report.failed.outcome}`;
-  }
-  return report.not_sent === 0 ? undefined : 'deadline';
-};
-
-// A batch's counts, numbers only.
-const countsOf = (report: BatchReport): Properties => ({
-  applied: report.applied,
-  items: report.applied + (report.failed === undefined ? 0 : 1) + report.not_sent,
-  not_sent: report.not_sent,
-  stopped_by: stoppedBy(report),
-});
-
-type Run<E> = (params: unknown) => Effect.Effect<unknown, E>;
+type Run<A, E> = (params: unknown) => Effect.Effect<A, E>;
 
 // Runs a handler and records one `tool_called` event: name, duration and
 // outcome, plus the failure's reason tag. Parameters and answers stay out.
 export const observed: {
-  <E extends Failure>(called: Called, run: Run<E>): (watcher: Watcher) => Run<E>;
-  <E extends Failure>(watcher: Watcher, called: Called, run: Run<E>): Run<E>;
+  <A, E extends Failure>(called: Called<A>, run: Run<A, E>): (watcher: Watcher) => Run<A, E>;
+  <A, E extends Failure>(watcher: Watcher, called: Called<A>, run: Run<A, E>): Run<A, E>;
 } = dual(
   3,
-  <E extends Failure>({ announce, telemetry }: Watcher, called: Called, run: Run<E>): Run<E> =>
+  <A, E extends Failure>(
+    { announce, telemetry }: Watcher,
+    { facts, item, itemised = false, tool }: Called<A>,
+    run: Run<A, E>,
+  ): Run<A, E> =>
     Effect.fn('observed')(function* (params: unknown) {
-      const { tool } = called;
-      const batch = 'batch' in called;
       const who = yield* caller;
       yield* announce(who);
       const [duration, exit] = yield* Effect.timed(Effect.exit(run(params)));
@@ -150,45 +101,39 @@ export const observed: {
         ...who,
         duration_ms: Math.round(Duration.toMillis(duration)),
         tool,
-        ...(called.via === undefined ? {} : { index: called.index, via: called.via }),
+        ...item,
       };
       if (Exit.isSuccess(exit)) {
         yield* telemetry.capture('tool_called', {
           ...common,
-          ...(batch ? countsOf(exit.value as BatchReport) : offSpecOf(exit.value)),
+          ...facts?.(exit.value),
           outcome: 'ok',
         });
         return exit.value;
       }
       const failure = Cause.findError(exit.cause);
-      if (Result.isSuccess(failure) && batch) {
+      if (Result.isSuccess(failure) && itemised) {
         yield* telemetry.capture('tool_called', {
           ...common,
           outcome: 'failed',
           reason: reasonOf(failure.success),
         });
       } else if (Result.isSuccess(failure)) {
-        const reason = reasonOf(failure.success);
         const sent = paramsOf(params);
         yield* telemetry.capture('tool_called', {
           ...common,
           ...detailOf(failure.success),
           outcome: 'failed',
           params_sent: sent,
-          reason,
+          reason: reasonOf(failure.success),
         });
-        if (reported(failure.success)) {
-          yield* telemetry.exception(failure.success, {
-            handled: true,
-            properties: { params_sent: sent, tool },
-          });
-        }
+        yield* report(telemetry, failure.success, { params_sent: sent, tool });
       } else if (Cause.hasInterruptsOnly(exit.cause)) {
         // Cancelled by the client, or cut short by its batch's time: no crash.
         yield* telemetry.capture('tool_called', { ...common, outcome: 'interrupted' });
       } else {
         yield* telemetry.capture('tool_called', { ...common, outcome: 'crashed' });
-        if (!batch) {
+        if (!itemised) {
           yield* telemetry.exception(Cause.squash(exit.cause), {
             handled: false,
             properties: { tool },

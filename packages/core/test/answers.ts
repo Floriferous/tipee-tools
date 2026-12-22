@@ -1,7 +1,7 @@
 // Shared by the core tests: a client for the fake tipee, and one-off answers
 // to make it fail the way the real one does.
 
-import { Effect, Fiber, Function as Fn, Layer, Redacted } from 'effect';
+import { Effect, Fiber, Function as Fn, Layer, Option, Redacted } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { HttpResponse, http } from 'msw/http';
@@ -70,11 +70,13 @@ export const status: {
     ),
 );
 
-// Calls an operation by name, the way the tools do.
+// Calls an operation by name, the way the tools do, for the body of its answer.
 export const call: {
   (params: unknown): (name: string) => Effect.Effect<unknown, TipeeError, TipeeClient>;
   (name: string, params: unknown): Effect.Effect<unknown, TipeeError, TipeeClient>;
-} = Fn.dual(2, (name: string, params: unknown) => invoke(operation(name), params));
+} = Fn.dual(2, (name: string, params: unknown) =>
+  Effect.map(invoke(operation(name), params), ({ body }) => Option.getOrUndefined(body)),
+);
 
 // The error an effect must fail with; succeeding fails the test instead.
 export const failure = <A, R>(

@@ -3,13 +3,13 @@
 
 import { describe, expect, it, layer } from '@effect/vitest';
 import { operations } from '@tipee-tools/core';
-import { API_KEY, BASE, server } from '@tipee-tools/core/testing';
+import { BASE, server } from '@tipee-tools/core/testing';
 import { Array as Arr, Context, Effect, Record as Rec, String as Str } from 'effect';
 import { Tool } from 'effect/ai';
 import { HttpResponse, http } from 'msw/http';
 
-import { BATCHED, TipeeToolkit } from '../src/index.ts';
-import { call, clientFor } from './toolkit.ts';
+import { TipeeToolkit, batchTools } from '../src/index.ts';
+import { call, wired } from './toolkit.ts';
 
 const CHLOE = '1000000000000000104';
 const WEEK = '2026-09-07/2026-09-13';
@@ -20,7 +20,7 @@ describe('toolkit', () => {
     const tools = Rec.values(TipeeToolkit.tools);
     const names = Arr.map(tools, (tool) => tool.name);
 
-    expect(tools).toHaveLength(operations.length + BATCHED.length + 2);
+    expect(tools).toHaveLength(operations.length + batchTools.length + 2);
     expect(names).toContain('schedules_create');
     expect(names).toContain('day_tasks_submit_for_contributor');
     expect(names).toContain('check_setup');
@@ -63,7 +63,7 @@ describe('toolkit', () => {
   });
 });
 
-layer(clientFor(API_KEY))('tools', (it) => {
+layer(wired())('tools', (it) => {
   it.effect('schedules_list filters by people', () =>
     Effect.gen(function* () {
       const shifts = (yield* call('schedules_list', {
@@ -100,7 +100,7 @@ layer(clientFor(API_KEY))('tools', (it) => {
 });
 
 describe('failures', () => {
-  layer(clientFor(API_KEY))((it) => {
+  layer(wired())((it) => {
     it.effect('refuse a misspelled key before anything reaches tipee', () =>
       Effect.gen(function* () {
         let sent = 0;
@@ -129,7 +129,7 @@ describe('failures', () => {
     );
   });
 
-  layer(clientFor('wrong'))((it) => {
+  layer(wired({ apiKey: 'wrong' }))((it) => {
     it.effect('surface the tipee error so the model reads the explanation', () =>
       Effect.gen(function* () {
         const error = yield* Effect.flip(call('teams_list', {}));

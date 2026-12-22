@@ -12,10 +12,10 @@ import {
   Record as Rec,
   Schema,
   String as Str,
-  pipe,
 } from 'effect';
 import { HttpClientError } from 'effect/http';
 
+import { JsonObject, fieldsOf } from './Fields.ts';
 import {
   ApiKeyRejected,
   Forbidden,
@@ -29,7 +29,9 @@ import {
   UnexpectedShape,
   UnexpectedStatus,
   Unreachable,
+  outcomeOf,
 } from './Reasons.ts';
+import type { Outcome } from './Reasons.ts';
 import { SETTINGS } from './Rights.ts';
 
 export * from './Reasons.ts';
@@ -38,7 +40,6 @@ export * from './Reasons.ts';
 // with a `detail`. That line leads, and the whole body follows whenever it
 // says more (field errors, violations, conflicting dates): the agent must see
 // everything tipee wrote.
-const JsonObject = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown));
 // Any value as the JSON text tipee would have sent.
 const JsonText = Schema.fromJsonString(Schema.Unknown);
 // Keys that only restate the line or the status.
@@ -95,67 +96,19 @@ const codeOf = (found: Option.Option<typeof ErrorCode.Type>): string | undefined
     Option.flatMap(found, (code) => Option.fromNullishOr(code.error ?? code.warning_type)),
   );
 
-const MAX_FIELDS = 10;
-// A property path as tipee writes it (`when`, `options.allow_partial`,
-// `hour_ranges[0].hour_range`): names and indices, nothing anyone wrote.
-const PROPERTY_PATH = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[\d*\])*$/u;
-// `path: message` lines, as in a validation error's `detail`.
-const PATH_LINE = /^\s*(?<path>[A-Za-z_][\w.[\]]*):\s/gmu;
+// Node's names for a failed name lookup, and for a certificate it does not
+// trust, which is what a network that inspects HTTPS presents. Either way the
+// connection never opened.
+const LOOKUP_FAILED = /ENOTFOUND|EAI_AGAIN/u;
+const UNTRUSTED_CERTIFICATE = /CERT|SELF_SIGNED|UNABLE_TO_(?:GET|VERIFY)/u;
 
-// The paths under an object of per-field errors (`details`, `errors`).
-const keyPaths = (value: unknown, prefix: string): ReadonlyArray<string> => {
-  if (Arr.isArray(value)) {
-    return Arr.flatMap(value, (item) => keyPaths(item, `${prefix}[]`));
+const unreachable = (description: string): Unreachable => {
+  if (LOOKUP_FAILED.test(description)) {
+    return Unreachable.make({ blocked: 'lookup', description });
   }
-  if (!Predicate.isObject(value)) {
-    return [prefix];
-  }
-  const entries = Rec.toEntries(value);
-  return Arr.isArrayNonEmpty(entries)
-    ? Arr.flatMap(entries, ([key, item]) =>
-        keyPaths(item, prefix === '' ? key : `${prefix}.${key}`),
-      )
-    : [prefix];
-};
-
-// The fields a refusal names, as property paths with their indices dropped
-// (`hour_ranges[].hour_range`), from a validation error's `violations`,
-// `details` or `errors`, or the `path: message` lines of its `detail`; never
-// a message or a value, so they can be recorded. At most ten, each once.
-export const fieldsOf = (rawBody: string): ReadonlyArray<string> => {
-  const json = Option.getOrUndefined(Schema.decodeOption(JsonObject)(rawBody));
-  if (json === undefined) {
-    return [];
-  }
-  const found: Array<string> = [];
-  const { details, errors, violations } = json;
-  if (Arr.isArray(violations)) {
-    for (const violation of violations) {
-      if (
-        Predicate.hasProperty(violation, 'propertyPath') &&
-        Predicate.isString(violation.propertyPath)
-      ) {
-        found.push(violation.propertyPath);
-      }
-    }
-  }
-  for (const map of [details, errors]) {
-    if (Predicate.isObject(map)) {
-      found.push(...keyPaths(map, ''));
-    }
-  }
-  const { detail } = json;
-  if (Predicate.isString(detail)) {
-    const matches = Arr.fromIterable(Str.matchAll(PATH_LINE)(detail));
-    found.push(...Arr.map(matches, (match) => match.groups?.path ?? ''));
-  }
-  return pipe(
-    found,
-    Arr.filter((candidate) => PROPERTY_PATH.test(candidate)),
-    Arr.map((candidate) => Str.replaceAll(/\[\d*\]/gu, '[]')(candidate)),
-    Arr.dedupe,
-    Arr.take(MAX_FIELDS),
-  );
+  return UNTRUSTED_CERTIFICATE.test(description)
+    ? Unreachable.make({ blocked: 'certificate', description })
+    : Unreachable.make({ description });
 };
 
 // Tipee answers 401 (not 403) for a valid key whose integration was never
@@ -221,6 +174,11 @@ export class TipeeError extends Schema.TaggedError<TipeeError, { readonly brand:
     return this.fix === undefined ? this.reason.message : `${this.reason.message} ${this.fix}`;
   }
 
+  // Whether the call changed nothing in tipee, or may have.
+  public get outcome(): Outcome {
+    return outcomeOf(this.reason);
+  }
+
   // Explains whatever the generated client failed with: an HTTP status, a
   // transport failure, a response that does not match the API description,
   // or an error tipee documents for the operation (such as a 409).
@@ -249,7 +207,7 @@ export class TipeeError extends Schema.TaggedError<TipeeError, { readonly brand:
           Arr.filter([cause.message, chain(reason.cause)], Str.isNonEmpty),
           ': ',
         );
-        return TipeeError.make({ reason: Unreachable.make({ description }) });
+        return TipeeError.make({ reason: unreachable(description) });
       }
       // An attempt or a call that outlasted its timeout; TipeeClient's
       // message says how long tipee was given.
